@@ -1,0 +1,21 @@
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+*.csproj
+*.sln
+*.slnx
+*.user
+.vs/
+.vscode/
+
+# Test renders, made again by Art/scripts
+/Art/previews/
+
+# Local notes, not published
+/CLAUDE.md
+/log.md

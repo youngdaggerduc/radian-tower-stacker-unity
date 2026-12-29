@@ -1,0 +1,6 @@
+{
+  "name": "Radian.Editor",
+  "rootNamespace": "Radian.EditorTools",
+  "references": ["Radian.Sim", "Radian.Game", "Unity.RenderPipelines.Core.Runtime", "Unity.RenderPipelines.Universal.Runtime", "Unity.RenderPipelines.Universal.Editor"],
+  "includePlatforms": ["Editor"]
+}
