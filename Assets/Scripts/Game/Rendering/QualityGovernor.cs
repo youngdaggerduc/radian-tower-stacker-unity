@@ -37,7 +37,7 @@ namespace Radian
 
         void Update()
         {
-            if (Keyboard.current != null && Keyboard.current.f10Key.wasPressedThisFrame)
+            if (!Booth.On && Keyboard.current != null && Keyboard.current.f10Key.wasPressedThisFrame)
             {
                 Automatic = false;
                 Apply((Level + 1) % Names.Length);

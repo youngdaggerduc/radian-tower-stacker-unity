@@ -184,6 +184,18 @@ namespace Radian.EditorTools
             Slot("Fabric", "Fabric", 0.25f, C(0x2c3f63));
             Slot("Skin", "Skin", 0.25f, C(0xd9a27a));
             Slot("Glass", "Glass", 1, C(0x101a28));
+            Slot("Panel", "Glass", 1, C(0x16307a));
+            Slot("Ice", "Glass", 1, C(0xbfe4f5)).SetColor("_EmissionColor", C(0x7fc4e8) * 0.10f);
+            // Water: no texture of its own. Seascape makes the waves; these only keep the shader variant in the build.
+            var sea = Slot("Sea", "Glass", 1, C(0x0b2430));
+            sea.SetTexture("_BaseMap", null); sea.SetTexture("_MetallicGlossMap", null); sea.SetTexture("_OcclusionMap", null);
+            sea.DisableKeyword("_METALLICSPECGLOSSMAP"); sea.DisableKeyword("_OCCLUSIONMAP");
+            sea.SetFloat("_Metallic", 0); sea.SetFloat("_Smoothness", 0.93f);
+            sea.SetTextureScale("_BaseMap", Vector2.one / 23f);
+            sea.EnableKeyword("_DETAIL_MULX2");
+            sea.SetTexture("_DetailNormalMap", sea.GetTexture("_BumpMap"));
+            sea.SetFloat("_DetailNormalMapScale", 0.7f);
+            sea.SetTextureScale("_DetailAlbedoMap", Vector2.one / 7.3f);
             int[] logo = { 0xffcb29, 0xf87b11, 0x884394, 0xeb3f31, 0xa456a6 };
             string[] names = { "Logo_Yellow", "Logo_Orange", "Logo_Purple", "Logo_Red", "Logo_Violet" };
             for (int i = 0; i < 5; i++)
@@ -342,6 +354,7 @@ namespace Radian.EditorTools
                 scenes = new[] { ScenePath }, locationPathName = "Build/RadianTowerStacker.exe",
                 target = BuildTarget.StandaloneWindows64, options = BuildOptions.None
             });
+            System.IO.File.Copy("Booth/Start Booth.cmd", "Build/Start Booth.cmd", true);
             Debug.Log($"RADIAN build {report.summary.result}: {report.summary.totalSize / 1048576} MB, {report.summary.totalErrors} errors");
             if (Application.isBatchMode && report.summary.result != BuildResult.Succeeded) EditorApplication.Exit(1);
         }

@@ -15,7 +15,7 @@ namespace Radian
         readonly Dictionary<int, Transform> movers = new Dictionary<int, Transform>();
         readonly HashSet<int> seen = new HashSet<int>();
         readonly List<int> stale = new List<int>();
-        readonly MaterialSet towerMaterials = new MaterialSet(), loadMaterials = new MaterialSet();
+        readonly MaterialSet towerMaterials = new MaterialSet(), loadMaterials = new MaterialSet(), icyMaterials = new MaterialSet { Frost = 0.6f };
         readonly MaterialSet movers3d = new MaterialSet();
         readonly LoadDynamics load = new LoadDynamics();
         readonly TowerRipple ripple = new TowerRipple();
@@ -112,7 +112,7 @@ namespace Radian
             towerGlow = 0;
             pulseAge = 9;
             Danger = 0;
-            towerMaterials.SetLamps(1);
+            towerMaterials.SetLamps(1); icyMaterials.SetLamps(1);
             sim = next;
             nextPalette = RandomPalette();
             AddToStack(PieceFactory.Build(sim.Pieces[0].Spec, sim.Pieces[0].Scale, Brand.PiecePalettes[0], transform, towerMaterials), null);
@@ -152,7 +152,9 @@ namespace Radian
             // The very load that was on the hook joins the tower, with its lamps still swinging.
             var bay = active ? active : PieceFactory.Build(piece.Spec, piece.Scale, activePalette, transform, towerMaterials);
             active = null;
-            bay.Use(towerMaterials);
+            bool icy = sim.Level == Level.Ice;
+            bay.Use(icy ? icyMaterials : towerMaterials);
+            if (icy) bay.Ice();
             Decorate(bay.transform, piece, sim.Floors);
             if (sim.Floors % 3 == 1 && piece.Height > 2.4f) bay.AddCable(Random.value < 0.5f ? -1 : 1);
 
@@ -166,6 +168,24 @@ namespace Radian
             for (int i = 2; i <= DetailedBays && i <= stack.Count; i++) stack[stack.Count - i].Jolt(weight * 1.5f / i);
             ripple.Hit((0.55f + Mathf.Min(1.2f, Mathf.Abs(rel) * 0.7f)) * weight, side);
         }
+
+        /// <summary>The cold reaches the top of the tower.</summary>
+        public void Freeze()
+        {
+            for (int i = Mathf.Max(0, stack.Count - 3); i < stack.Count; i++) { stack[i].Use(icyMaterials); stack[i].Ice(); }
+        }
+
+        /// <summary>Follows a spot on the side of the top bay, wherever the tower sways to, for as long as it stands.</summary>
+        public System.Func<Vector3?> SideSpot(int side)
+        {
+            var of = sim;
+            float up = Random.Range(0.55f, 0.85f);
+            return () => sim != of || collapsed || stack.Count < 2 ? (Vector3?)null
+                : stack[^1].transform.TransformPoint(side * (stack[^1].Width / 2 + 0.1f), stack[^1].Spec.Height * up, -0.6f);
+        }
+
+        /// <summary>Sets the loose things on the top bays swinging. Nothing the rules know about moves.</summary>
+        public void Rattle() { for (int i = Mathf.Max(0, stack.Count - 3); i < stack.Count; i++) stack[i].Jolt(0.9f); }
 
         /// <summary>A wave of light that runs down the tower from a perfect landing.</summary>
         public void Pulse(int combo) { pulseAge = 0; pulseStrength = Mathf.Min(1.6f, 0.7f + combo * 0.12f); }
@@ -209,7 +229,8 @@ namespace Radian
         public void KickLoad(float direction) => load.Kick(direction);
 
         /// <summary>Hands the top of the tower over to rigid-body physics.</summary>
-        public void Collapse(int side)
+        /// <param name="record">Keep it for a replay.</param>
+        public void Collapse(int side, bool record)
         {
             collapsed = true;
             if (active) { Destroy(active.gameObject); active = null; }
@@ -224,6 +245,7 @@ namespace Radian
             }
             stack.RemoveRange(first, stack.Count - first);
             settles.RemoveRange(first, settles.Count - first);
+            if (record) Rubble.Replay.Record();
             Rubble.Collapse(bays, side);
         }
 
@@ -272,7 +294,8 @@ namespace Radian
             }
             // Failing power: mostly on, with short dips that come faster as things get worse.
             float dip = Mathf.PerlinNoise(Time.time * (5 + Danger * 9), 3.7f);
-            towerMaterials.SetLamps(Danger < 0.05f || collapsed ? 1 : dip < 0.25f + Danger * 0.25f ? 0.25f : 1);
+            float power = Danger < 0.05f || collapsed ? 1 : dip < 0.25f + Danger * 0.25f ? 0.25f : 1;
+            towerMaterials.SetLamps(power); icyMaterials.SetLamps(power);
             RenderGuide();
 
             float railY = sim.TowerHeight + TowerSim.SwingClearance + 4.4f + (sim.HasActive ? railClear = sim.ActiveSpec.Height : railClear);
@@ -313,7 +336,7 @@ namespace Radian
 
             towerGlow = Mathf.Lerp(towerGlow, Mathf.Min(1, sim.Combo / 8f), 1 - Mathf.Exp(-5 * dt));
             var glow = Color.Lerp(Color.black, Brand.Orange * 0.55f, sim.Combo >= 2 ? towerGlow : towerGlow * 0.2f);
-            towerMaterials.SetEmission(glow);
+            towerMaterials.SetEmission(glow); icyMaterials.SetEmission(glow);
             loadMaterials.SetEmission(sim.AutoReady ? Brand.Magenta * (0.35f + 0.25f * Mathf.Sin(Time.time * 9))
                 : sim.SlowMoTicks > 0 ? Brand.Cyan * 0.35f : Color.black);
 

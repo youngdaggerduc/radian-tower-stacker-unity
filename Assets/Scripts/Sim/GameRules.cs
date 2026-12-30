@@ -14,6 +14,25 @@ namespace Radian
     public enum ChaosEvent { None, Surge, Flip, Quake, GravitySpike, TiltStorm, WireSnap }
     public enum LandQuality { Perfect, Good, Sloppy }
 
+    public enum Level { Yard, Winds, Storm, Ice, Space }
+
+    public sealed class LevelSpec
+    {
+        public readonly Level Level;
+        public readonly string Name, Notice;
+        /// <summary>First floor, in the calm modes. The hard modes climb faster; see ModeSpec.Climb.</summary>
+        public readonly int Start;
+        /// <summary>How far a gust carries the load, and the typical ticks between gusts. No wind at 0.</summary>
+        public readonly float Wind, WindGap;
+        /// <summary>On ice a load keeps going: ticks of its sideways speed, plus this share of how far off-centre it is.</summary>
+        public readonly float Glide, Slip;
+        /// <summary>All relative to the ground: fall, how hard weight pulls the tower over, how far a landing shoves it, crane speed.</summary>
+        public readonly float Gravity, Weight, Knock, Swing;
+        public LevelSpec(Level level, string name, string notice, int start, float wind = 0, float windGap = 1000, float glide = 0, float slip = 0,
+            float gravity = 1, float weight = 1, float knock = 1, float swing = 1)
+        { Level = level; Name = name; Notice = notice; Start = start; Wind = wind; WindGap = windGap; Glide = glide; Slip = slip; Gravity = gravity; Weight = weight; Knock = knock; Swing = swing; }
+    }
+
     public sealed class PieceSpec
     {
         public readonly PieceType Type;
@@ -37,8 +56,10 @@ namespace Radian
         public readonly int Stars, PrizeScore;
         /// <summary>Share of the swing's sideways speed that a load keeps when it is released.</summary>
         public readonly float Carry;
-        public ModeSpec(GameMode mode, string label, string blurb, float baseScale, float pieceScale, float mult, int stars, int prize, float carry)
-        { Mode = mode; Label = label; Blurb = blurb; BaseScale = baseScale; PieceScale = pieceScale; ScoreMultiplier = mult; Stars = stars; PrizeScore = prize; Carry = carry; }
+        /// <summary>How soon the levels come, as a share of the usual floors. Hard modes get there in fewer.</summary>
+        public readonly float Climb;
+        public ModeSpec(GameMode mode, string label, string blurb, float baseScale, float pieceScale, float mult, int stars, int prize, float carry, float climb = 1)
+        { Mode = mode; Label = label; Blurb = blurb; BaseScale = baseScale; PieceScale = pieceScale; ScoreMultiplier = mult; Stars = stars; PrizeScore = prize; Carry = carry; Climb = climb; }
     }
 
     public static class GameRules
@@ -68,19 +89,27 @@ namespace Radian
             new PieceSpec(PieceType.Checkpoint,  10.56f, 2.5f, Difficulty.Easy),
         };
 
+        /// <summary>Prize scores are set so about one average player in ten gets there; a test checks it.</summary>
         public static readonly ModeSpec[] Modes =
         {
-            new ModeSpec(GameMode.Wide,      "WIDE",      "Friendly start",     1.35f, 1.15f, 0.7f, 1, 1000, 0.12f),
-            new ModeSpec(GameMode.Standard,  "STANDARD",  "The classic build",  1.00f, 1.00f, 1.0f, 2, 1000, 0.18f),
-            new ModeSpec(GameMode.Narrow,    "NARROW",    "Slim and unforgiving", 0.65f, 0.85f, 2.0f, 3, 1000, 0.22f),
-            new ModeSpec(GameMode.Chaos,     "CHAOS",     "Quakes, flips, surges", 0.55f, 0.80f, 3.5f, 4, 2000, 0.26f),
-            new ModeSpec(GameMode.Condemned, "CONDEMNED", "Gravity wants you",  0.45f, 0.72f, 5.0f, 5, 2500, 0.38f),
+            new ModeSpec(GameMode.Wide,      "WIDE",      "Friendly start",     1.35f, 1.15f, 0.7f, 1, 7000, 0.12f),
+            new ModeSpec(GameMode.Standard,  "STANDARD",  "The classic build",  1.00f, 1.00f, 1.0f, 2, 7500, 0.18f),
+            new ModeSpec(GameMode.Narrow,    "NARROW",    "Slim and unforgiving", 0.65f, 0.85f, 2.0f, 3, 11000, 0.22f),
+            new ModeSpec(GameMode.Chaos,     "CHAOS",     "Quakes, flips, surges", 0.55f, 0.80f, 3.5f, 4, 5000, 0.26f, 0.5f),
+            new ModeSpec(GameMode.Condemned, "CONDEMNED", "Gravity wants you",  0.45f, 0.72f, 5.0f, 5, 3000, 0.38f, 0.35f),
         };
 
-        public static readonly string[] TierNames =
+        /// <summary>
+        /// The climb. Each level has its own air, and the numbers here are all that makes it play differently.
+        /// An average visitor sees the ice in Standard; space is for the good ones.
+        /// </summary>
+        public static readonly LevelSpec[] Levels =
         {
-            "GROUND FLOOR", "LOW-RISE", "MID-RISE", "HIGH-RISE", "TOWER CREW",
-            "SKYLINE", "SUPERSTRUCTURE", "LANDMARK", "MONUMENT", "RADIAN LEGEND"
+            new LevelSpec(Level.Yard,  "THE YARD",    "Steady as she goes",                       0),
+            new LevelSpec(Level.Winds, "HIGH WINDS",  "Gusts push the load off line",             6,  wind: 2.2f, windGap: 1000),
+            new LevelSpec(Level.Storm, "STORM FRONT", "Stronger gusts, and more of them",         12, wind: 3.3f, windGap: 560),
+            new LevelSpec(Level.Ice,   "ICE LINE",    "Frozen decks: loads slide when they land", 17, wind: 2.4f, windGap: 1000, glide: 4f, slip: 0.12f),
+            new LevelSpec(Level.Space, "SPACE",       "No wind, low gravity: everything floats",  24, gravity: 0.3f, weight: 0.5f, knock: 1.1f, swing: 0.75f),
         };
 
         public static readonly int[] ScoreMilestones = { 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000 };
@@ -103,9 +132,6 @@ namespace Radian
         public static PieceSpec Piece(PieceType t) => Pieces[(int)t];
         public static ModeSpec Mode(GameMode m) => Modes[(int)m];
         public static List<PieceSpec> Bucket(Difficulty d) => ByDifficulty[d];
-        public static string TierName(int tier) => TierNames[tier < TierNames.Length ? tier : TierNames.Length - 1];
-
-        public static string ZoneName(int floors) =>
-            floors >= 90 ? "LEGEND ZONE" : floors >= 60 ? "THIN AIR" : floors >= 35 ? "CLOUD DECK" : floors >= 15 ? "ROOFTOP LINE" : "THE YARD";
+        public static LevelSpec LevelOf(Level l) => Levels[(int)l];
     }
 }

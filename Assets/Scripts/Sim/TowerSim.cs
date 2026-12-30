@@ -5,7 +5,7 @@ namespace Radian
 {
     public enum SimEventType
     {
-        PieceSpawned, Dropped, Landed, Missed, ScaffoldSave, GameOver, TierUp, Checkpoint, Milestone, Prize,
+        PieceSpawned, Dropped, Landed, Missed, ScaffoldSave, GameOver, Slid, LevelUp, Checkpoint, Milestone, Prize,
         WindWarning, ChaosWarning, ChaosFired, ProjectileWarning, ProjectileSpawned, ProjectileHit, ProjectileDodged,
         PowerupSpawned, PowerupCollected, BiasWarning, Recovered, ComboLost
     }
@@ -86,6 +86,11 @@ namespace Radian
         /// <summary>Speed at which the load hit the tower last time, per tick; for effects.</summary>
         public float ImpactSpeed { get; private set; }
         float swingVelocity, swingPhase, dropTime, dropGravity, dropX, dropY, dropVx;
+        // On ice the load skids from where it touches down to where it stops, measured from the middle of the deck.
+        float slideFrom, slideTo, slideTime;
+        bool autoDrop;
+        /// <summary>Touched down on an icy deck and still moving.</summary>
+        public bool Sliding { get; private set; }
         int spawnDelay, timeSlow;
         bool checkpointReady;
 
@@ -103,6 +108,24 @@ namespace Radian
         /// <summary>Floors the player has built; the foundation does not count.</summary>
         public int Floors => Pieces.Count - 1;
         int milestoneIndex;
+
+        // The climb
+        public Level Level { get; private set; }
+        public LevelSpec Air => GameRules.LevelOf(Level);
+        /// <summary>First floor of a level in this mode.</summary>
+        public int StartOf(Level level) => (int)Math.Ceiling(GameRules.LevelOf(level).Start * Mode.Climb);
+        /// <summary>The level as a smooth number, for the scenery: 1.5 is halfway through High Winds.</summary>
+        public float Climb
+        {
+            get
+            {
+                if (Level == Level.Space) return (int)Level;
+                float from = StartOf(Level), to = StartOf(Level + 1);
+                return (int)Level + Clamp((Floors - from) / (to - from), 0, 0.99f);
+            }
+        }
+        /// <summary>Goes straight to a level; for tests and the automated check.</summary>
+        public void SkipTo(Level level) { Level = level; }
 
         // Hazards and pickups
         public readonly List<Projectile> Projectiles = new List<Projectile>();
@@ -138,7 +161,7 @@ namespace Radian
             swingPhase = Rand(0, 6.283f);
             UpdateSwingCurve();
 
-            windTimer = Condemned ? Rand(90, 180) : Chaos ? Rand(180, 360) : Rand(1200, 1800);
+            windTimer = Condemned ? Rand(90, 180) : Chaos ? Rand(180, 360) : 0;
             chaosTimer = Condemned ? Rand(240, 360) : Rand(360, 480);
             projectileTimer = Condemned ? Rand(30, 60) : Chaos ? Rand(60, 120) : Rand(240, 420);
             pickupTimer = Rand(300, 540);
@@ -212,6 +235,7 @@ namespace Radian
             dropY = ActiveY;
             dropVx = ActiveVx * Mode.Carry;
             ActiveTilt = 0;
+            autoDrop = AutoReady;
             if (AutoReady)
             {
                 AutoReady = false;
@@ -275,7 +299,7 @@ namespace Radian
         }
 
         /// <summary>Heavy loads swing slower than light ones.</summary>
-        float SwingRate => SwingSpeed * (1.16f - 0.17f * ActiveSpec.Weight);
+        float SwingRate => SwingSpeed * (1.16f - 0.17f * ActiveSpec.Weight) * Air.Swing;
         float Limit => Math.Max(1f, SwingLimit - ActiveWidth / 2);
         float Phase() => (float)Math.Atan2((ActiveX - WindOffset) / SwingAmplitude, swingVelocity / (SwingRate * SwingAmplitude));
 
@@ -285,29 +309,52 @@ namespace Radian
             ActiveTilt = Clamp((ActiveX - WindOffset) / SwingAmplitude * 9f, -13f, 13f);
         }
 
-        float Gravity => 0.055f * (Condemned ? (ActiveChaos == ChaosEvent.GravitySpike ? 3.5f : 2.2f) : 1f);
+        float Gravity => 0.055f * Air.Gravity * (Condemned ? (ActiveChaos == ChaosEvent.GravitySpike ? 3.5f : 2.2f) : 1f);
         static float FallTime(float gravity) => (float)Math.Sqrt(2 * SwingClearance / gravity);
 
         /// <summary>Where the load comes down if it is released now, or where it will if it already has been.</summary>
-        public float LandingX => Dropping ? dropX + dropVx * FallTime(dropGravity)
-            : AutoReady ? TargetX : ActiveX + ActiveVx * Mode.Carry * FallTime(Gravity);
+        public float LandingX => Sliding ? TargetX + slideTo
+            : Dropping ? RestX(dropX + dropVx * FallTime(dropGravity), autoDrop ? 0 : dropVx)
+            : AutoReady ? TargetX : RestX(ActiveX + ActiveVx * Mode.Carry * FallTime(Gravity), ActiveVx * Mode.Carry);
+
+        /// <summary>Where a load that touches down here comes to a stop. Only ice makes a difference.</summary>
+        float RestX(float touch, float vx) => touch + vx * Air.Glide + (touch - TargetX) * Air.Slip;
 
         void StepDrop()
         {
+            if (Sliding) { StepSlide(); return; }
             float slow = 1f;
             if (timeSlow > 0) { timeSlow--; slow = 0.42f; }
             dropTime += slow;
             float fall = FallTime(dropGravity), t = Math.Min(dropTime, fall);
             ActiveX = dropX + dropVx * t;
             ActiveY = dropY - 0.5f * dropGravity * t * t;
-            if (dropTime >= fall) { ActiveY = TowerHeight; ImpactSpeed = dropGravity * fall; Land(); }
+            if (dropTime < fall) return;
+            ActiveY = TowerHeight;
+            ImpactSpeed = dropGravity * fall;
+            slideFrom = ActiveX - TargetX;
+            slideTo = RestX(ActiveX, autoDrop ? 0 : dropVx) - TargetX;
+            // Nothing to skid on if it has already missed.
+            if (Math.Abs(slideTo - slideFrom) < 0.06f || Math.Abs(slideFrom) > MaxOffset(ActiveWidth, Pieces[Pieces.Count - 1].Width)) { Land(); return; }
+            Sliding = true;
+            slideTime = 0;
+            Emit(SimEventType.Slid, slideTo < slideFrom ? -1 : 1, ActiveX, ActiveY);
+        }
+
+        void StepSlide()
+        {
+            slideTime++;
+            float ticks = Math.Min(20, 9 + Math.Abs(slideTo - slideFrom) * 9), left = 1 - Math.Min(1, slideTime / ticks);
+            ActiveX = TargetX + slideTo + (slideFrom - slideTo) * left * left;
+            ActiveY = TowerHeight;
+            if (left <= 0) Land();
         }
 
         void StepTower()
         {
             float tierFactor = 1f + Tier * 0.15f;
             // Its own weight bends the tower one way, its stiffness pulls it back, and wind leans on it.
-            towerVelocity += Load * LoadPull;
+            towerVelocity += Load * LoadPull * Air.Weight;
             towerVelocity += WindOffset * 0.0012f;
             // The taller it is, the more a lean feeds itself, so tall towers sway slower and further.
             towerVelocity -= TowerAngle * (0.0035f - Math.Min(0.0012f, Tier * 0.0002f) - 0.0006f * HeightFactor);
@@ -360,6 +407,7 @@ namespace Radian
         void Land()
         {
             var prev = Pieces[Pieces.Count - 1];
+            Sliding = false;
             float bend = BendOffset(TowerHeight);
             float rel = ActiveX - bend - prev.X;
             float width = ActiveWidth;
@@ -394,7 +442,7 @@ namespace Radian
             leanRel *= ActiveSpec.Weight;
             float tierFactor = 1f + Tier * 0.15f;
             // The knock of landing off-centre; the lasting pull comes from WeighTower.
-            towerVelocity += leanRel * (0.085f + Tier * 0.006f) * tierFactor;
+            towerVelocity += leanRel * (0.085f + Tier * 0.006f) * tierFactor * Air.Knock;
 
             var piece = new StackedPiece
             {
@@ -419,14 +467,24 @@ namespace Radian
             TicksSinceLand = 0;
             spawnDelay = 12;
 
-            int tier = Floors / GameRules.FloorsPerTier;
-            if (tier > Tier) { Tier = tier; Emit(SimEventType.TierUp, tier); }
+            Tier = Floors / GameRules.FloorsPerTier;
+            while (Level < Level.Space && Floors >= StartOf(Level + 1)) Enter(Level + 1);
             if (!Chaos && (Floors == 30 || Floors == 60 || Floors == 100))
             {
                 checkpointReady = true;
                 Emit(SimEventType.Checkpoint, Floors);
             }
             UpdateSwingCurve();
+        }
+
+        void Enter(Level level)
+        {
+            Level = level;
+            // A moment to look round, then the first gust comes soon, so the new air makes itself felt.
+            hazardRest = Math.Max(hazardRest, 100);
+            windTimer = Math.Min(windTimer, 60);
+            if (Air.Wind == 0) { WindActive = false; windTelegraph = 0; }
+            Emit(SimEventType.LevelUp, (int)level);
         }
 
         /// <summary>
@@ -551,6 +609,9 @@ namespace Radian
 
         // ---- Hazards ----------------------------------------------------------------------------------
 
+        /// <summary>The hard modes are windy from the ground up. There is nothing to blow in space.</summary>
+        float GustStrength => Level == Level.Space ? 0 : Chaos ? Math.Max(2.2f, Air.Wind) : Air.Wind;
+
         void StepWind()
         {
             if (windTelegraph > 0)
@@ -561,15 +622,15 @@ namespace Radian
             {
                 if (--windTicks <= 0) WindActive = false;
             }
-            else if (--windTimer <= 0 && HazardReady && (Chaos || Floors >= 8))
+            else if (GustStrength > 0 && --windTimer <= 0 && HazardReady)
             {
                 hazardRest = 510;
                 WindDirection = rng.Next(2) == 0 ? -1 : 1;
                 windTelegraph = 50;
-                windTimer = Chaos ? Rand(360, 720) : Rand(1080, 1920);
+                windTimer = (Chaos ? 0.4f : 1) * Air.WindGap * Rand(0.75f, 1.25f);
                 Emit(SimEventType.WindWarning, WindDirection);
             }
-            float target = WindActive ? WindDirection * Math.Min(3.4f, 2.2f + Tier * 0.3f) : 0f;
+            float target = WindActive ? WindDirection * GustStrength : 0f;
             WindOffset += (target - WindOffset) * 0.04f;
         }
 

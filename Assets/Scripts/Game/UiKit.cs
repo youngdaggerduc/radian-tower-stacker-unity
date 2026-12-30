@@ -77,6 +77,10 @@ namespace Radian
         {
             var img = Panel("Button " + text, parent, anchor, pos, size, fill);
             img.raycastTarget = true;
+            // Turn about the middle, so it springs evenly.
+            img.rectTransform.pivot = Center;
+            img.rectTransform.anchoredPosition += (Center - anchor) * size;
+            img.gameObject.AddComponent<Springy>();
             var b = img.gameObject.AddComponent<Button>();
             b.targetGraphic = img;
             var c = b.colors;

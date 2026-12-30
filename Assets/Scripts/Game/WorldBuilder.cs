@@ -6,22 +6,26 @@ namespace Radian
     /// <summary>The night-shift Radian construction site at the foot of the tower, and the sky above it.</summary>
     public sealed class WorldBuilder : MonoBehaviour
     {
-        readonly List<Transform> heads = new List<Transform>();
-        readonly List<Transform> clouds = new List<Transform>();
+        readonly List<(Transform t, float speed)> clouds = new List<(Transform, float)>();
         readonly MaterialSet site = new MaterialSet();
         Transform mixerDrum;
         Light beaconLight;
         SkyLighting sky;
         Renderer ground;
-        float lastHeight;
-        /// <summary>Shows the sky and air of another altitude; used by the automated check.</summary>
-        public static float? PreviewHeight;
+        Seascape sea;
+        Material cloudMaterial;
+        float climb, space;
+        /// <summary>Shows the sky and air of another part of the climb (see TowerSim.Climb); used by the automated check.</summary>
+        public static float? PreviewClimb;
 
         static Vector3 V(float x, float y, float z) => new Vector3(x, y, z);
 
         public void Build()
         {
-            Ground(); Signage(); Vehicles(); Clutter(); Workers(); Floodlights(); Clouds();
+            sea = new GameObject("Sea and shipping").AddComponent<Seascape>();
+            sea.transform.SetParent(transform, false);
+            sea.Build();
+            Ground(); Signage(); Vehicles(); Clutter(); Floodlights(); Clouds();
             sky = gameObject.AddComponent<SkyLighting>();
             sky.Init(GameObject.Find("Sun light").GetComponent<Light>());
         }
@@ -52,6 +56,8 @@ namespace Radian
                 var tris = new List<int>();
                 void Strip(float x0, float x1, float z0, float z1)
                 {
+                    z1 = Mathf.Min(z1, Seascape.Edge - middle);   // the yard stops at the quay
+                    if (z0 >= z1) return;
                     int k = verts.Count;
                     verts.Add(V(x0, 0, middle + z0)); verts.Add(V(x0, 0, middle + z1)); verts.Add(V(x1, 0, middle + z1)); verts.Add(V(x1, 0, middle + z0));
                     tris.AddRange(new[] { k, k + 1, k + 2, k, k + 2, k + 3 });
@@ -140,23 +146,6 @@ namespace Radian
             beaconLight.range = 10;
         }
 
-        void Workers()
-        {
-            Color[] shirts = { Brand.Hex(0xe0502e), Brand.Hex(0x2e6df6), Brand.Hex(0x3fae5a) };
-            Vector3[] spots = { V(-8.2f, 0, -1.4f), V(8.4f, 0, -1), V(9.6f, 0, -2.6f) };
-            for (int i = 0; i < 3; i++)
-            {
-                var worker = Place("Worker_Body", spots[i].x, spots[i].z, 0, new[] { shirts[i], shirts[i], shirts[i] });
-                // The model's front is -Z; turn it to face the tower.
-                worker.localRotation = Quaternion.LookRotation(V(spots[i].x, 0, spots[i].z));
-                var head = ModelLibrary.Create("Site/Worker_Head", worker, site).transform;
-                head.localPosition = NeckPosition;
-                heads.Add(head);
-            }
-        }
-
-        static readonly Vector3 NeckPosition = V(0, 1.5f, 0.045f);
-
         void Floodlights()
         {
             foreach (int side in new[] { -1, 1 })
@@ -183,17 +172,20 @@ namespace Radian
             var rng = new System.Random(7);
             float R(float a, float b) => a + (float)rng.NextDouble() * (b - a);
             var tints = new MaterialSet();
-            var cloud = Brand.LoadMaterial("Cloud");
-            for (int i = 0; i < 46; i++)
+            var cloud = cloudMaterial = Brand.LoadMaterial("Cloud");
+            const int low = 16;   // far banks behind the yard and the lower floors, then the thicker layers higher up
+            for (int i = -low; i < 46; i++)
             {
-                var c = ModelLibrary.Create("Props/Cloud_" + "ABC"[i % 3], transform, tints).transform;
+                var c = ModelLibrary.Create("Props/Cloud_" + "ABC"[(i + low) % 3], transform, tints).transform;
                 var r = c.GetComponent<MeshRenderer>();
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 r.sharedMaterial = cloud;
-                c.localPosition = V(R(-65, 65), 75 + i * 9 + R(-4, 4), R(24, 70));
-                c.localScale = Vector3.one * R(0.9f, 2.1f);
-                c.localRotation = Quaternion.Euler(0, R(0, 360), 0);
-                clouds.Add(c);
+                float z = i < 0 ? R(70, 125) : R(24, 70);
+                c.localPosition = V(R(-1, 1) * (45 + z * 0.9f), i < 0 ? 24 + (i + low) * 3.4f + R(-2, 2) : 75 + i * 9 + R(-4, 4), z);
+                c.localScale = Vector3.one * (i < 0 ? R(1.8f, 3.2f) : R(0.9f, 2.1f));
+                // Side on, more or less: seen from the end they look like curls of smoke.
+                c.localRotation = Quaternion.Euler(0, R(-32, 32) + (i % 2 == 0 ? 180 : 0), 0);
+                clouds.Add((c, 60 / (z + 20) * R(0.8f, 1.5f)));
             }
         }
 
@@ -258,31 +250,48 @@ namespace Radian
             }
         }
 
-        public void Tick(float height, Weather weather, float time, float dt)
+        // The sky of each level, as the altitudes the skies were set up with: sunset, dusk by the storm, night on the ice.
+        static readonly float[] Altitudes = { 0, 34, 92, 165, 200 };
+
+        /// <param name="progress">How far up the levels the tower is; see TowerSim.Climb.</param>
+        public void Tick(float height, float progress, Weather weather, float time, float dt)
         {
             if (mixerDrum) mixerDrum.localRotation *= Quaternion.Euler(0, 90 * dt, 0);
             beaconLight.intensity = 8f * Mathf.Max(0, Mathf.Sin(time * 5f));
-            for (int i = 0; i < heads.Count; i++)
-            {
-                float look = Mathf.Min(50f, height * 1.3f) + Mathf.Sin(time * 0.8f + i * 2) * 4f;
-                heads[i].localRotation = Quaternion.Slerp(heads[i].localRotation, Quaternion.Euler(look, 0, 0), dt * 2);
-            }
-            foreach (var c in clouds)
+            // Nearer banks slide past faster, which gives the empty air some depth.
+            foreach (var (c, speed) in clouds)
             {
                 var p = c.localPosition;
-                p.x += dt * 0.8f;
-                if (p.x > 70) p.x = -70;
+                float edge = 45 + p.z * 0.9f;
+                p.x += dt * speed;
+                if (p.x > edge) p.x = -edge;
                 c.localPosition = p;
             }
 
-            height = PreviewHeight ?? height;
+            progress = PreviewClimb ?? progress;
+            bool jump = PreviewClimb.HasValue || progress < climb - 0.5f;   // a new tower
+            climb = jump ? progress : Mathf.Lerp(climb, progress, 1 - Mathf.Exp(-1.1f * dt));
+            float goal = Mathf.InverseLerp((int)Level.Space - 0.25f, (int)Level.Space, progress);
+            space = jump ? goal : Mathf.MoveTowards(space, goal, dt * 0.5f);
+            Space = Mathf.SmoothStep(0, 1, space);
+            int from = Mathf.Clamp((int)climb, 0, Altitudes.Length - 2);
+
             if (ground.enabled) Wet(weather.Rain, time);
             sky.SetWeather(weather.Overcast, weather.Haze, weather.Flash, weather.FlashDirection);
-            sky.Tick(height, Mathf.Abs(height - lastHeight) > 12);
-            lastHeight = height;
+            sky.Tick(Mathf.Lerp(Altitudes[from], Altitudes[from + 1], climb - from), Space, height, jump && !wasJump);
+            wasJump = jump;
+            cloudMaterial.SetFloat("_Opacity", 0.92f * (1 - Space));
+            foreach (var (c, _) in clouds) if (c.gameObject.activeSelf != Space < 0.99f) c.gameObject.SetActive(Space < 0.99f);
             // From here up the yard is lost in haze: stop drawing it, and stop marching its light beams.
-            ground.enabled = height < 170;
-            RenderQuality.BeamsVisible = height < 60;
+            ground.enabled = height < 170 && Space < 0.5f;
+            bool coast = height < 110 && Space < 0.5f;
+            if (sea.gameObject.activeSelf != coast) sea.gameObject.SetActive(coast);
+            if (coast) sea.Tick(time, dt, weather.Overcast);
+            RenderQuality.BeamsVisible = height < 60 && Space < 0.5f;
         }
+
+        bool wasJump;
+        /// <summary>0 inside the air to 1 above it.</summary>
+        public float Space { get; private set; }
     }
 }

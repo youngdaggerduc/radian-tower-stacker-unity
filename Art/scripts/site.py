@@ -19,7 +19,7 @@ SLOTS = {  # preview colour, metallic, roughness
     "Hazard": (0xFFE94D, 0.1, 0.42), "Orange": (0xFF7A00, 0.1, 0.45), "Purple": (0x7B3F98, 0.1, 0.45),
     "White": (0xF3EFE4, 0.0, 0.5), "Glass": (0x0E1722, 0.3, 0.08), "Glow": (0xFFD98A, 0.0, 0.5),
     "Brick": (0xB5452F, 0.0, 0.85), "Concrete": (0x7D858E, 0.0, 0.9), "Fabric": (0xC2A56B, 0.0, 0.95),
-    "Skin": (0xD9A27A, 0.0, 0.6)}
+    "Skin": (0xD9A27A, 0.0, 0.6), "Ice": (0xBFE4F5, 0.0, 0.12)}
 V = Vector
 PI = math.pi
 
@@ -1483,4 +1483,4 @@ def main():
     if not ok: sys.exit(1)
 
 
-main()
+if __name__ == "__main__": main()

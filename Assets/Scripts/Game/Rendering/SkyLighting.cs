@@ -11,7 +11,7 @@ namespace Radian
     public sealed class SkyLighting : MonoBehaviour
     {
         static readonly int SkyA = Shader.PropertyToID("_RadianSkyA"), SkyB = Shader.PropertyToID("_RadianSkyB"), TintA = Shader.PropertyToID("_RadianSkyTintA"), TintB = Shader.PropertyToID("_RadianSkyTintB");
-        static readonly int Air = Shader.PropertyToID("_RadianAir"), Cloudy = Shader.PropertyToID("_RadianOvercast"), Strike = Shader.PropertyToID("_RadianFlash"), SunDir = Shader.PropertyToID("_RadianSunDir"), SunColor = Shader.PropertyToID("_RadianSunColor");
+        static readonly int Air = Shader.PropertyToID("_RadianAir"), Cloudy = Shader.PropertyToID("_RadianOvercast"), Strike = Shader.PropertyToID("_RadianFlash"), SunDir = Shader.PropertyToID("_RadianSunDir"), SunColor = Shader.PropertyToID("_RadianSunColor"), Space = Shader.PropertyToID("_RadianSpace");
 
         SkySet set;
         Light sun;
@@ -41,7 +41,7 @@ namespace Radian
             probe.hdr = true;
             probe.resolution = front.width;
             probe.nearClipPlane = 0.5f;
-            probe.farClipPlane = 400;
+            probe.farClipPlane = 60;   // the yard and the tower; ships and rigs would be specks
             RenderPipelineManager.beginCameraRendering += BeforeCamera;
             RenderPipelineManager.endCameraRendering += AfterCamera;
         }
@@ -89,28 +89,38 @@ namespace Radian
             Shader.SetGlobalVector(Strike, new Vector4(flashDirection.x, flashDirection.y, flashDirection.z, flash));
         }
 
-        public void Tick(float height, bool cut)
+        // Raw sunlight from over the viewer's shoulder, so in the blackest sky the work is the brightest thing.
+        static readonly Vector3 SpaceSun = new Vector3(0.62f, 0.55f, -0.56f).normalized;
+        static readonly Color SpaceSunColor = new Color(1, 0.97f, 0.92f);
+
+        /// <param name="altitude">Picks the sky; see the heights in SkyBaker.</param>
+        /// <param name="space">0 inside the air to 1 above it.</param>
+        /// <param name="height">Where the work is, for reflections.</param>
+        public void Tick(float altitude, float space, float height, bool cut)
         {
             var skies = set.Skies;
             int i = 0;
-            while (i < skies.Length - 2 && height > skies[i + 1].Height) i++;
-            float t = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(skies[i].Height, skies[i + 1].Height, height));
+            while (i < skies.Length - 2 && altitude > skies[i + 1].Height) i++;
+            float t = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(skies[i].Height, skies[i + 1].Height, altitude));
             SkySet.Sky a = skies[i], b = skies[i + 1];
 
             Shader.SetGlobalTexture(SkyA, a.Texture);
             Shader.SetGlobalTexture(SkyB, b.Texture);
             Shader.SetGlobalVector(TintA, new Vector4(a.Tint.x, a.Tint.y, a.Tint.z, a.Rotation));
             Shader.SetGlobalVector(TintB, new Vector4(b.Tint.x, b.Tint.y, b.Tint.z, b.Rotation));
-            var dir = Vector3.Slerp(a.SunDirection, b.SunDirection, t);
-            var color = Color.Lerp(a.SunColor, b.SunColor, t).linear * (Mathf.Lerp(a.SunIntensity, b.SunIntensity, t) * (1 - 0.75f * overcast));
+            Shader.SetGlobalFloat(Space, space);
+            var dir = Vector3.Slerp(Vector3.Slerp(a.SunDirection, b.SunDirection, t), SpaceSun, space);
+            var tint = Color.Lerp(Color.Lerp(a.SunColor, b.SunColor, t), SpaceSunColor, space);
+            float strength = Mathf.Lerp(Mathf.Lerp(a.SunIntensity, b.SunIntensity, t) * (1 - 0.75f * overcast), 2.3f, space);
+            var color = tint.linear * strength;
             Shader.SetGlobalVector(SunDir, new Vector4(dir.x, dir.y, dir.z, t));
             Shader.SetGlobalVector(SunColor, color);
             Shader.SetGlobalVector(Air, new Vector4(0.013f * (1 + haze * 1.4f), 9, 0.0038f * (1 + haze * 2.2f), Mathf.Lerp(37, 31, haze)));
             sun.transform.rotation = Quaternion.LookRotation(-dir);
-            sun.color = Color.Lerp(a.SunColor, b.SunColor, t);
-            sun.intensity = Mathf.Lerp(a.SunIntensity, b.SunIntensity, t) * (1 - 0.75f * overcast);
+            sun.color = tint;
+            sun.intensity = strength;
 
-            float state = overcast + flash * 7;
+            float state = overcast + flash * 7 + space * 20;
             if (Mathf.Abs(i + t - position) > 0.002f || Mathf.Abs(state - lit) > 0.01f)
             {
                 position = i + t;
@@ -124,11 +134,21 @@ namespace Radian
                     float grey = sh[0, c] * 0.2126f + sh[1, c] * 0.7152f + sh[2, c] * 0.0722f;
                     for (int rgb = 0; rgb < 3; rgb++) sh[rgb, c] = Mathf.Lerp(sh[rgb, c], grey * CloudTint[rgb], overcast * CloudAmount);
                 }
+                if (space > 0)
+                {
+                    // Earthlight from below, and enough all round to read a silhouette by.
+                    var dark = new SphericalHarmonicsL2();
+                    dark.AddAmbientLight(new Color(0.10f, 0.12f, 0.19f));
+                    dark.AddDirectionalLight(Vector3.down, new Color(0.18f, 0.42f, 0.85f), 0.45f);
+                    sh = sh * (1 - space) + dark * space;
+                }
                 sh.AddAmbientLight(new Color(0.30f, 0.36f, 0.50f) * flash);
                 RenderSettings.ambientProbe = sh;
             }
+            airless = space;
             Capture(height, cut);
         }
+        float airless, capturedSpace;
 
         void Capture(float height, bool cut)
         {
@@ -141,10 +161,10 @@ namespace Radian
                 (front, back) = (back, front);
             }
             bool first = capturedPosition < 0;
-            bool moved = Mathf.Abs(height - capturedHeight) > 6 || Mathf.Abs(position - capturedPosition) > 0.04f || Mathf.Abs(overcast - capturedOvercast) > 0.2f;
-            if (!first && !cut && !(moved && Time.unscaledTime - capturedAt > 0.8f)) return;
+            bool moved = Mathf.Abs(height - capturedHeight) > 6 || Mathf.Abs(position - capturedPosition) > 0.12f || Mathf.Abs(overcast - capturedOvercast) > 0.2f || Mathf.Abs(airless - capturedSpace) > 0.24f;
+            if (!first && !cut && !(moved && Time.unscaledTime - capturedAt > 1.3f)) return;
             if (flash > 0.05f && !first) return;   // never freeze a lightning flash into the reflections
-            capturedOvercast = overcast; capturedHeight = height; capturedPosition = position; capturedAt = Time.unscaledTime;
+            capturedOvercast = overcast; capturedSpace = airless; capturedHeight = height; capturedPosition = position; capturedAt = Time.unscaledTime;
             // In front of the tower and just above the work, where the visible faces look.
             probe.transform.position = new Vector3(0, height + 3, -5);
             // The first capture must be ready at once; later ones spread over many frames so none of them hitch.

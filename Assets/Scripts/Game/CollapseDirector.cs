@@ -25,6 +25,9 @@ namespace Radian
         int broken;
         /// <summary>Position, strength (0-1) and materials of each heavy impact, for dust, sound and camera shake.</summary>
         public Action<Vector3, float, Stuff> Impact;
+        /// <summary>What just fell, for showing again in slow motion.</summary>
+        public readonly Replay Replay = new Replay();
+        readonly List<GameObject> retired = new List<GameObject>();
 
         public void Init(MaterialSet set)
         {
@@ -37,7 +40,9 @@ namespace Radian
             foreach (var b in bays) if (b) Destroy(b.gameObject);
             foreach (var l in loose) if (l) Destroy(l);
             foreach (var d in debris) if (d) Destroy(d);
-            bays.Clear(); loose.Clear(); debris.Clear(); breaking.Clear();
+            foreach (var r in retired) if (r) Destroy(r);
+            Replay.Clear();
+            bays.Clear(); loose.Clear(); debris.Clear(); breaking.Clear(); retired.Clear();
             broken = 0;
         }
 
@@ -45,7 +50,8 @@ namespace Radian
         public float FocusY(float fallback)
         {
             float sum = 0; int n = 0;
-            foreach (var b in bays) if (b) { sum += b.worldCenterOfMass.y; n++; }
+            // From the transform, not the physics: a replay moves only the former.
+            foreach (var b in bays) if (b) { sum += b.transform.TransformPoint(b.centerOfMass).y; n++; }
             return n == 0 ? fallback : sum / n;
         }
 
@@ -60,6 +66,7 @@ namespace Radian
             bays.Add(rb);
             var r = bay.gameObject.AddComponent<RubblePiece>();
             r.Director = this; r.Bay = bay; r.Body = rb;
+            Replay.Add(bay.gameObject, true);
             return rb;
         }
 
@@ -109,6 +116,7 @@ namespace Radian
             rb.linearVelocity = velocity;
             rb.angularVelocity = Random.insideUnitSphere * spin;
             loose.Add(go);
+            Replay.Add(go);
         }
 
         public void Tumble(BayRig bay, int side)
@@ -121,6 +129,7 @@ namespace Radian
         // Taking a bay apart builds several meshes, so spread it out: one per frame.
         void Update()
         {
+            if (Replay.Playing) return;
             for (int i = 0; i < PerFrame && breaking.Count > 0; i++) { var r = breaking.Dequeue(); if (r) Break(r); }
         }
 
@@ -144,10 +153,23 @@ namespace Radian
                     r.Body.GetPointVelocity(middle) + outward * Random.Range(0.8f, 3f) + Random.insideUnitSphere, frame ? 2.2f : 1.6f);
             }
             var at = r.Body.worldCenterOfMass;
-            Impact?.Invoke(at, 0.8f, PieceFactory.StuffOf(bay.Spec.Type));
+            Report(at, 0.8f, PieceFactory.StuffOf(bay.Spec.Type));
             Shed(at, 5, r.Body.linearVelocity * 0.6f, bay.Width / 3);
             bays.Remove(r.Body);
-            Destroy(bay.gameObject);
+            foreach (var b in bays)   // let go of the neighbour above, or it would hang in the air
+                foreach (var j in b.GetComponents<FixedJoint>()) if (j.connectedBody == r.Body) Destroy(j);
+            Remove(bay.gameObject);
+        }
+
+        void Report(Vector3 at, float strength, Stuff stuff)
+        {
+            Replay.Hit(at, strength, stuff);
+            Impact?.Invoke(at, strength, stuff);
+        }
+
+        void Remove(GameObject go)
+        {
+            if (Replay.Retire(go)) retired.Add(go); else Destroy(go);
         }
 
         /// <summary>Throws loose parts from a point.</summary>
@@ -164,14 +186,15 @@ namespace Radian
                 rb.linearVelocity = push + Random.insideUnitSphere * 5 + Vector3.up * Random.Range(1f, 5f) + Vector3.back * 2;
                 rb.angularVelocity = Random.insideUnitSphere * 14;
                 rb.interpolation = RigidbodyInterpolation.Interpolate;
+                Replay.Add(go);
                 debris.Enqueue(go);
-                if (debris.Count > MaxDebris) Destroy(debris.Dequeue());
+                if (debris.Count > MaxDebris) Remove(debris.Dequeue());
             }
         }
 
         internal void OnImpact(RubblePiece piece, Vector3 at, float strength, Vector3 velocity)
         {
-            Impact?.Invoke(at, strength, PieceFactory.StuffOf(piece.Bay.Spec.Type));
+            Report(at, strength, PieceFactory.StuffOf(piece.Bay.Spec.Type));
             Shed(at, 1 + Mathf.RoundToInt(strength * 4), velocity * 0.4f, 1.2f);
             if (strength > 0.22f && !piece.Doomed && broken < MaxBroken) { piece.Doomed = true; broken++; breaking.Enqueue(piece); }
         }

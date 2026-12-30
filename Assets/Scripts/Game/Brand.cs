@@ -60,6 +60,20 @@ namespace Radian
         public static Sprite Ring => ring ? ring : ring = Radial(r => Mathf.Clamp01(1 - Mathf.Abs(r - 0.86f) / 0.1f));
         public static Sprite Disc => disc ? disc : disc = Radial(r => Mathf.Clamp01((0.97f - r) * 40f));
 
+        static Sprite side;
+        /// <summary>Solid on the left, fading to nothing on the right: for light at the edges of the screen.</summary>
+        public static Sprite Side
+        {
+            get
+            {
+                if (side) return side;
+                var t = new Texture2D(64, 1, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
+                for (int i = 0; i < 64; i++) t.SetPixel(i, 0, new Color(1, 1, 1, Mathf.Pow(1 - i / 63f, 2)));
+                t.Apply();
+                return side = Sprite.Create(t, new Rect(0, 0, 64, 1), new Vector2(0.5f, 0.5f), 64);
+            }
+        }
+
         static Sprite pixel;
         /// <summary>One plain white square, one unit across.</summary>
         public static Sprite Pixel

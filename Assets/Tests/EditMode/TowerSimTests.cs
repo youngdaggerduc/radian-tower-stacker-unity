@@ -129,6 +129,19 @@ namespace Radian.Tests
             Assert.That(MedianFloors(GameMode.Standard, 8f), Is.InRange(12, 40));
 
         [Test]
+        public void About_one_average_player_in_ten_wins_a_prize([Values] GameMode mode)
+        {
+            const int runs = 600;
+            int won = Enumerable.Range(1, runs).Count(i =>
+            {
+                var sim = new TowerSim(mode, i);
+                Run(sim, new BotPlayer(8, i + 500), 60 * 300);
+                return sim.PrizeWon;
+            });
+            Assert.That(won * 100f / runs, Is.InRange(5f, 16f), "percent of runs that reach the prize score");
+        }
+
+        [Test]
         public void Every_floor_sits_exactly_on_the_one_below()
         {
             var sim = new TowerSim(GameMode.Standard, 3);
@@ -190,6 +203,105 @@ namespace Radian.Tests
                 Assert.AreEqual(1, sim.Floors);
                 Assert.AreEqual(predicted, sim.Pieces[1].X, 0.05f, "seed " + seed);
             }
+        }
+
+        /// <summary>A run taken straight to one level, on a few floors that are already built.</summary>
+        static TowerSim At(Level level, int seed, GameMode mode = GameMode.Standard)
+        {
+            var sim = new TowerSim(mode, seed);
+            sim.SkipTo(level);
+            return sim;
+        }
+
+        [Test]
+        public void Levels_come_in_order_at_their_floors([Values] GameMode mode)
+        {
+            bool space = false;
+            for (int seed = 0; seed < 60; seed++)
+            {
+                var sim = new TowerSim(mode, seed);
+                var last = Level.Yard;
+                Run(sim, new BotPlayer(1, seed), 60 * 300, e =>
+                {
+                    if (e.Type != SimEventType.LevelUp) return;
+                    Assert.AreEqual(last + 1, (Level)e.Value, "a level was skipped");
+                    last = (Level)e.Value;
+                    Assert.AreEqual(sim.StartOf(last), sim.Floors);
+                    Assert.AreEqual((float)last, sim.Climb, 0.01f);
+                });
+                Assert.AreEqual(last, sim.Level);
+                space |= last == Level.Space;
+            }
+            Assert.IsTrue(space || mode == GameMode.Condemned, "nobody got to space, even with perfect timing");
+        }
+
+        [Test]
+        public void Average_players_see_the_ice_and_some_reach_space()
+        {
+            var reached = Enumerable.Range(0, 300).Select(seed => { var sim = new TowerSim(GameMode.Standard, seed); Run(sim, new BotPlayer(8, seed + 500), 60 * 300); return sim.Level; }).ToArray();
+            Assert.Greater(reached.Count(l => l >= Level.Ice), 150);
+            Assert.That(reached.Count(l => l == Level.Space), Is.InRange(30, 100));
+        }
+
+        [Test]
+        public void Each_level_up_to_the_ice_blows_as_hard_as_it_says([Values] Level level)
+        {
+            var sim = At(level, 3);
+            float most = 0;
+            for (int i = 0; i < 60 * 60; i++) { sim.Step(); sim.Events.Clear(); most = Math.Max(most, Math.Abs(sim.WindOffset)); }
+            Assert.AreEqual(GameRules.LevelOf(level).Wind, most, 0.1f);
+        }
+
+        [Test]
+        public void Storm_is_the_windiest_and_only_ice_is_slippery()
+        {
+            foreach (var l in GameRules.Levels)
+            {
+                Assert.AreEqual(l.Level == Level.Ice, l.Glide > 0 && l.Slip > 0);
+                if (l.Level != Level.Storm) Assert.Less(l.Wind, GameRules.LevelOf(Level.Storm).Wind);
+            }
+        }
+
+        [Test]
+        public void Ice_makes_a_load_slide_to_where_the_guide_said()
+        {
+            int slides = 0;
+            for (int seed = 0; seed < 20; seed++)
+            {
+                var sim = At(Level.Ice, seed);
+                float predicted = DropNear(sim, 0.8f);
+                Assert.AreEqual(1, sim.Floors);
+                Assert.AreEqual(predicted, sim.Pieces[1].X, 0.08f, "seed " + seed);
+
+                sim = At(Level.Ice, seed);
+                for (int i = 0; i < 40; i++) sim.Step();
+                sim.Events.Clear();
+                sim.Drop();
+                for (int i = 0; i < 90 && sim.Floors == 0 && !sim.GameOver; i++)
+                {
+                    sim.Step();
+                    foreach (var e in sim.Events) if (e.Type == SimEventType.Slid) { slides++; Assert.IsTrue(sim.Sliding); }
+                    if (sim.Sliding) Assert.AreEqual(sim.TowerHeight, sim.ActiveY, 1e-4f, "it stays on the deck");
+                    sim.Events.Clear();
+                }
+                Assert.IsFalse(sim.Sliding);
+            }
+            Assert.Greater(slides, 5);
+        }
+
+        [Test]
+        public void Loads_fall_slowly_in_space()
+        {
+            int Ticks(Level level)
+            {
+                var sim = At(level, 6);
+                for (int i = 0; i < 20; i++) sim.Step();
+                sim.Drop();
+                int n = 0;
+                while (sim.Dropping && n < 300) { sim.Step(); n++; }
+                return n;
+            }
+            Assert.Greater(Ticks(Level.Space), Ticks(Level.Yard) * 1.6f);
         }
 
         [Test]

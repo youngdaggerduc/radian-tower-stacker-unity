@@ -56,6 +56,19 @@ namespace Radian
             foreach (var i in items) i.T.GetComponent<MeshRenderer>().sharedMaterials = ModelLibrary.Dress(i.Part.Slots, set, Palette);
         }
 
+        /// <summary>Hangs snow and icicles along the front of the top deck.</summary>
+        public void Ice()
+        {
+            if (iced) return;
+            iced = true;
+            int metres = Mathf.Max(1, Mathf.RoundToInt(Width));
+            var one = ModelLibrary.Row("Levels/IceFringe", transform, Materials, metres, 1);
+            one.GetComponent<MeshRenderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            one.transform.localPosition = new Vector3(0, Spec.Height, -1.07f);
+            one.transform.localScale = new Vector3(Width / metres, 1.35f, 1.35f);
+        }
+        bool iced;
+
         public void SetDetailed(bool on)
         {
             if (on == Detailed) return;

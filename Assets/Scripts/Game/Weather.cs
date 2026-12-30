@@ -6,9 +6,8 @@ namespace Radian
     public enum Sky { Clear, Mist, Drizzle, Rain, Storm, Snow }
 
     /// <summary>
-    /// Weather that changes as the tower climbs. Every run draws its own fronts: mostly calm or damp in the yard,
-    /// rain and thunder in the middle, snow and clear stars at the top. It never changes the rules; the gusts you see
-    /// are the ones the rules already blow.
+    /// The weather of each level: luck decides in the yard and the winds, then comes thunder, then snow, then none at all.
+    /// It only shows what the rules are doing; the gusts and the ice themselves are in TowerSim.
     /// </summary>
     public sealed class Weather : MonoBehaviour
     {
@@ -31,7 +30,7 @@ namespace Radian
         Effects fx;
         Light flashLight;
         LineRenderer[] bolts;
-        int nextFront;
+        Level level;
         float rainDebt, snowDebt, splashDebt, strikeIn = 4, flashAge = 9, flashPower;
 
         public void Init(Effects effects)
@@ -92,19 +91,16 @@ namespace Radian
 
         public void Begin()
         {
-            Current = Draw(0);
-            nextFront = Random.Range(6, 11);
+            Current = Draw(level = Level.Yard);
             rain.Clear(); snow.Clear();
             (Rain, Snow, Overcast, Haze) = Target(Current);
         }
 
-        /// <summary>Weather for a height in metres, never the same twice running.</summary>
-        Sky Draw(float height)
+        static Sky Draw(Level level)
         {
             // Clear, Mist, Drizzle, Rain, Storm, Snow
-            int[] odds = height < 30 ? new[] { 45, 15, 25, 15, 0, 0 } : height < 100 ? new[] { 20, 12, 13, 30, 25, 0 }
-                : height < 170 ? new[] { 22, 8, 0, 15, 35, 20 } : new[] { 50, 0, 0, 0, 5, 45 };
-            if (nextFront > 0) odds[(int)Current] = 0;
+            int[] odds = level == Level.Yard ? new[] { 60, 15, 15, 10, 0, 0 } : level == Level.Winds ? new[] { 35, 0, 35, 30, 0, 0 }
+                : level == Level.Storm ? new[] { 0, 0, 0, 0, 1, 0 } : level == Level.Ice ? new[] { 0, 0, 0, 0, 0, 1 } : new[] { 1, 0, 0, 0, 0, 0 };
             int total = 0;
             foreach (int o in odds) total += o;
             int pick = Random.Range(0, total);
@@ -129,13 +125,13 @@ namespace Radian
 
         /// <param name="wind">Sideways wind in the rules' own units.</param>
         /// <param name="top">Where the current deck is, and how wide it is.</param>
-        public void Tick(int floors, float height, float lookY, float wind, Vector3 top, float deck, float dt)
+        public void Tick(Level now, float lookY, float wind, Vector3 top, float deck, float dt)
         {
             if (Force is Sky forced) Current = forced;
-            else if (floors >= nextFront) { Current = Draw(height); nextFront = floors + Random.Range(7, 13); }
+            else if (now != level) { Current = Draw(level = now); strikeIn = 1.2f; }
 
             var goal = Target(Current);
-            float k = Force.HasValue ? 1 : 1 - Mathf.Exp(-0.45f * dt);
+            float k = Force.HasValue ? 1 : 1 - Mathf.Exp(-(now == Level.Space ? 1.4f : 0.8f) * dt);
             Rain = Mathf.Lerp(Rain, goal.rain, k);
             Snow = Mathf.Lerp(Snow, goal.snow, k);
             Overcast = Mathf.Lerp(Overcast, goal.overcast, k);

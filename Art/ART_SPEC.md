@@ -32,6 +32,7 @@ floodlights; slightly chunky so it reads from two metres away on a booth screen.
 | `White` | painted white panels |
 | `Glass` | dark reflective glass |
 | `Glow` | warm emissive: lamps, lit windows |
+| `Ice`, `Panel` | clear ice; solar cells |
 | `Brick`, `Concrete`, `Fabric`, `Skin` | as named |
 
 ## Scaffold bay rules (gameplay depends on these)
@@ -42,3 +43,14 @@ floodlights; slightly chunky so it reads from two metres away on a booth screen.
   widens bays by moving those end zones apart and stretching the middle, so only horizontal members (ledgers, decks,
   toe boards) and diagonal braces may cross the line |X| = W/2 - 0.35.
 - Bays must still read as open scaffolding: tubes, braces and decks first, the themed feature inside.
+
+## Crew, sky and climbing platform (`life.py`)
+
+- Limbs are separate models that hang down from their joint, so code can turn them: hips 0.9 m up, shoulders 0.47 m above the hips and 0.235 m out. `Site/Worker_Head` sits on the neck.
+- Rotors and wings are separate and turn about their own origin. `Gull_Wing` is one side; the game mirrors it.
+- `Crew_Sign` has its origin midway between the two hands that hold it. The poles are 1.1 m either side; the game writes the height on it.
+
+## Levels (`levels.py`)
+
+- Rigs and ships are about 2/5 of life size with their origin on the waterline. Ships point to +X. Keep rigs squat and braced, so they never read as a tower crane.
+- `IceFringe` is one metre of frozen deck edge; the game repeats it along a bay. Origin on the deck's front top edge.

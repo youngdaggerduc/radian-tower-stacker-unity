@@ -9,20 +9,23 @@ namespace Radian
         const int Rate = 44100;
         AudioSource[] voices;
         int next;
-        AudioClip thud, chime, whoosh, clang, pickup, alarm, rumble, click, fanfare, release, crack, crumble, creak, ping, thunder;
-        AudioSource rainLoop, windLoop;
+        AudioClip thud, chime, whoosh, clang, pickup, alarm, rumble, click, fanfare, release, crack, crumble, creak, ping, thunder, tick, stamp, swish, bonk, skid;
+        AudioSource rainLoop, windLoop, rotorLoop;
+        /// <summary>Slows every new sound down, for the replay.</summary>
+        public float Speed = 1;
 
         public bool Muted
         {
-            get => PlayerPrefs.GetInt("muted", 0) == 1;
-            set { PlayerPrefs.SetInt("muted", value ? 1 : 0); AudioListener.volume = value ? 0 : 1; }
+            get => AudioListener.volume == 0;
+            // At a booth one visitor's choice must not outlast their turn, so it isn't stored.
+            set { if (!Booth.On) PlayerPrefs.SetInt("muted", value ? 1 : 0); AudioListener.volume = value ? 0 : 1; }
         }
 
         public void Init()
         {
             voices = new AudioSource[16];
             for (int i = 0; i < voices.Length; i++) { voices[i] = gameObject.AddComponent<AudioSource>(); voices[i].playOnAwake = false; }
-            AudioListener.volume = Muted ? 0 : 1;
+            AudioListener.volume = !Booth.On && PlayerPrefs.GetInt("muted", 0) == 1 ? 0 : 1;
 
             var rng = new System.Random(3);
             float Noise() => (float)rng.NextDouble() * 2 - 1;
@@ -52,6 +55,8 @@ namespace Radian
             float Noise() => (float)rng.NextDouble() * 2 - 1;
             float Sin(float f, float t) => Mathf.Sin(2 * Mathf.PI * f * t);
             float a = 0, b = 0, c = 0, grain = 0, phase = 0;
+            float hiss = 0;
+            float Hiss(float amount) => hiss += (Noise() - hiss) * amount;
             crack = Make("wood crack", 0.4f, t =>
             {
                 // A few sharp splits close together, each ringing briefly like a snapped board.
@@ -82,6 +87,16 @@ namespace Radian
                 float roll = 0.55f + 0.45f * Mathf.Sin(t * 5.3f + Mathf.Sin(t * 2.1f) * 2);
                 return c * 5.2f * Mathf.Clamp01(t * 30) * Mathf.Exp(-t * 0.95f) * roll;
             });
+            // A soft bonk and a cross squawk; and a load skidding over ice.
+            bonk = Make("bird", 0.75f, t => (Sin(190 - 260 * t, t) * 0.8f + Hiss(0.3f) * 0.5f) * Mathf.Exp(-t * 22)
+                + (t < 0.13f ? 0 : Mathf.Sign(Sin(1150 - 700 * (t - 0.13f) + 90 * Mathf.Sin(t * 190), t)) * 0.11f * Mathf.Exp(-Mathf.Repeat(t - 0.13f, 0.2f) * 13) * Mathf.Exp(-(t - 0.13f) * 2.2f)));
+            skid = Make("skid", 0.45f, t => (Hiss(0.5f) * 0.5f + Sin(2100 - 1500 * t, t) * 0.10f * (0.5f + 0.5f * Sin(47, t))) * Mathf.Clamp01(t * 40) * Mathf.Exp(-t * 6));
+            tick = Make("tick", 0.05f, t => (Sin(1480, t) * 0.4f + Noise() * 0.2f * Mathf.Exp(-t * 300)) * Mathf.Exp(-t * 90));
+            stamp = Make("stamp", 0.7f, t => (Sin(74 - 40 * t, t) * 0.9f + Noise() * 0.5f * Mathf.Exp(-t * 60)) * Mathf.Exp(-t * 13) + (Sin(698, t) + 0.7f * Sin(1397, t) + 0.5f * Sin(1905, t)) * 0.16f * Mathf.Exp(-t * 7));
+            float gust = 0;
+            swish = Make("swish", 0.5f, t => { gust += (Noise() - gust) * (0.08f + 0.35f * Mathf.Sin(Mathf.PI * t / 0.5f)); return gust * 0.9f * Mathf.Sin(Mathf.PI * t / 0.5f); });
+            // Blades slapping the air, eleven times a second, over the engine's drone.
+            rotorLoop = Loop("rotor", 2, (t, n) => n * (0.5f + 5f * Mathf.Pow(0.5f + 0.5f * Mathf.Sin(t * Mathf.PI * 2 * 11), 6)) + Mathf.Sin(t * Mathf.PI * 2 * 88) * 0.05f, 0.05f);
             rainLoop = Loop("rain", 4, (t, n) => n * 0.35f, 0.42f);
             windLoop = Loop("wind", 6, (t, n) => n * (2.6f + 1.1f * Mathf.Sin(t * Mathf.PI * 2 / 6) + 0.6f * Mathf.Sin(t * Mathf.PI * 6 / 6)), 0.022f);
 
@@ -113,6 +128,9 @@ namespace Radian
             Level(windLoop, wind * 0.6f);
         }
 
+        /// <summary>The helicopter, 0 to 1 by how near it is.</summary>
+        public void Rotor(float near, float pan) { Level(rotorLoop, near * 0.4f); rotorLoop.panStereo = pan; }
+
         static void Level(AudioSource s, float volume)
         {
             s.volume = volume;
@@ -134,7 +152,7 @@ namespace Radian
         void Play(AudioClip clip, float volume, float pitch = 1)
         {
             var v = voices[next++ % voices.Length];
-            v.clip = clip; v.volume = volume; v.pitch = pitch;
+            v.clip = clip; v.volume = volume; v.pitch = pitch * Speed;
             v.Play();
         }
 
@@ -145,7 +163,7 @@ namespace Radian
         {
             Play(thud, Mathf.Clamp01(0.55f + weight * 0.35f), Mathf.Lerp(1.25f, 0.72f, Mathf.InverseLerp(0.6f, 1.5f, weight)) * UnityEngine.Random.Range(0.96f, 1.05f));
             Material(stuff, 0.22f + weight * 0.12f);
-            if (q == LandQuality.Perfect) Play(chime, 0.55f, Mathf.Pow(2, Scale[Mathf.Clamp(combo - 1, 0, Scale.Length - 1)] / 12f) * 0.75f);
+            if (q == LandQuality.Perfect) Play(chime, 0.55f, Mathf.Pow(2, Scale[Mathf.Clamp(combo - 1, 0, Scale.Length - 1)] / 12f) * 0.7937f);   // in the key of the music
             else if (q == LandQuality.Sloppy) Play(clang, 0.35f, 0.7f);
         }
         public void Release() => Play(release, 0.5f);
@@ -171,6 +189,12 @@ namespace Radian
         public void Creak(float danger) => Play(creak, 0.25f + danger * 0.5f, UnityEngine.Random.Range(0.7f, 1.2f));
         public void Ping() => Play(ping, 0.4f, UnityEngine.Random.Range(0.85f, 1.2f));
         public void Thunder(float volume) => Play(thunder, volume, UnityEngine.Random.Range(0.8f, 1.1f));
+        /// <summary>One step of the score counting up, from 0 to 1.</summary>
+        public void Tick(float along) => Play(tick, 0.35f, Mathf.Lerp(0.8f, 1.6f, along));
+        public void Bonk() => Play(bonk, 0.55f, UnityEngine.Random.Range(0.9f, 1.15f));
+        public void Skid() => Play(skid, 0.6f, UnityEngine.Random.Range(0.85f, 1.1f));
+        public void Stamp() => Play(stamp, 1f);
+        public void Swish() => Play(swish, 0.5f);
         public void Click() => Play(click, 0.6f);
         public void Fanfare() => Play(fanfare, 0.65f);
         public void Saved() => Play(fanfare, 0.5f, 1.25f);

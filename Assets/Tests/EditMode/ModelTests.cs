@@ -85,5 +85,50 @@ namespace Radian.Tests
             Debug.Log($"RADIAN panel {model}: centre {centre} normal {normal}");
             Assert.Less(centre.z, 0, "panel should be on the camera side");
         }
+
+        [Test]
+        public void Music_layers_loop_without_a_click([Values] MusicScore.Layer layer)
+        {
+            var d = MusicScore.Render(layer);
+            Assert.AreEqual(MusicScore.Length * 2, d.Length);
+            float peak = 0, step = 0;
+            for (int i = 0; i < d.Length; i++) { Assert.IsFalse(float.IsNaN(d[i])); peak = Mathf.Max(peak, Mathf.Abs(d[i])); if (i > 1) step = Mathf.Max(step, Mathf.Abs(d[i] - d[i - 2])); }
+            Assert.That(peak, Is.InRange(0.5f, 1f));
+            Assert.LessOrEqual(Mathf.Abs(d[0] - d[d.Length - 2]), step, "jump where the loop joins");
+        }
+
+        [Test]
+        public void Replay_puts_things_back_and_shows_what_was_broken()
+        {
+            go = new GameObject("a", typeof(MeshRenderer));
+            var part = new GameObject("b", typeof(MeshRenderer));
+            part.transform.SetParent(go.transform.parent);
+            try
+            {
+                var r = new Replay();
+                r.Record();
+                r.Add(go, true);
+                for (int i = 1; i <= 10; i++)
+                {
+                    if (i == 6) { r.Retire(go); r.Add(part); }   // a breaks up into b halfway
+                    (i < 6 ? go : part).transform.position = Vector3.right * i;
+                    r.Capture(0.1f);
+                }
+                Assert.IsFalse(go.GetComponent<Renderer>().enabled);
+                r.Play(0);
+                r.Seek(0.35f, (a, b, c) => { });
+                Assert.IsTrue(go.GetComponent<Renderer>().enabled);
+                Assert.IsFalse(part.GetComponent<Renderer>().enabled);
+                Assert.AreEqual(3.5f, go.transform.position.x, 0.01f);
+                Assert.AreEqual(3, r.Focus(0.3f).x, 1.01f, "follows the bay");
+                Assert.AreEqual(5, r.Focus(0.9f).x, 0.01f, "stays where it broke");
+                r.Stop();
+                Assert.IsFalse(go.GetComponent<Renderer>().enabled);
+                Assert.IsTrue(part.GetComponent<Renderer>().enabled);
+                Assert.AreEqual(10, part.transform.position.x, 0.01f);
+                Assert.AreEqual(SimulationMode.FixedUpdate, Physics.simulationMode);
+            }
+            finally { Object.DestroyImmediate(part); }
+        }
     }
 }

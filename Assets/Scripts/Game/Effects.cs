@@ -13,7 +13,7 @@ namespace Radian
     /// </summary>
     public sealed class Effects : MonoBehaviour
     {
-        ParticleSystem sparks, smoke, wind, embers, drops;
+        ParticleSystem sparks, smoke, wind, embers, drops, feathers, ice;
         readonly Dictionary<Stuff, ParticleSystem> chips = new Dictionary<Stuff, ParticleSystem>();
         readonly List<(SpriteRenderer sprite, float age, float size)> rings = new List<(SpriteRenderer, float, float)>();
         readonly List<Mesh> meshes = new List<Mesh>();
@@ -57,6 +57,13 @@ namespace Radian
             chips[Stuff.Wood] = Solid("Splinters", "Deck", new Vector3(0.30f, 0.035f, 0.05f));
             chips[Stuff.Brick] = Solid("Brick crumbs", "Brick", new Vector3(0.10f, 0.07f, 0.08f));
             chips[Stuff.Metal] = Solid("Bolts", "Steel", new Vector3(0.05f, 0.16f, 0.05f));
+            ice = Solid("Ice chips", "Ice", new Vector3(0.12f, 0.07f, 0.09f));
+            feathers = Solid("Feathers", "White", new Vector3(0.34f, 0.014f, 0.10f));
+            var flutter = feathers.main;
+            flutter.gravityModifier = 0.22f;
+            var air = feathers.limitVelocityOverLifetime;
+            air.enabled = true; air.drag = 2.4f; air.multiplyDragByParticleSize = false;
+            Turbulence(feathers, 0.9f, 0.6f);
             chips[Stuff.Paint] = Solid("Paint chips", "White", new Vector3(0.13f, 0.012f, 0.09f));
         }
 
@@ -153,6 +160,35 @@ namespace Radian
             r.sharedMaterial = Resources.Load<Material>("Materials/Slots/" + slot);
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
             return ps;
+        }
+
+        /// <summary>Frost thrown up by a load skidding over an icy deck.</summary>
+        public void Skid(Vector3 at, float width, int way)
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                var from = at + new Vector3(Random.Range(-0.5f, 0.5f) * width, 0.05f, Random.Range(-1.6f, -0.9f));
+                ice.Emit(new ParticleSystem.EmitParams
+                {
+                    position = from, velocity = new Vector3(way * Random.Range(1.5f, 6f), Random.Range(0.6f, 3f), Random.Range(-1.5f, 0.2f)),
+                    startSize = Random.Range(0.5f, 1.4f), startLifetime = Random.Range(0.6f, 1.3f),
+                    rotation3D = new Vector3(Random.Range(0, 360f), Random.Range(0, 360f), Random.Range(0, 360f))
+                }, 1);
+                if (i % 2 == 0) Puff(from, new Vector3(way * Random.Range(1f, 4f), Random.Range(0.2f, 1f), -0.5f), new Color(0.86f, 0.93f, 1), 0.6f, Random.Range(0.8f, 1.7f), Random.Range(0.5f, 1f));
+            }
+        }
+
+        /// <summary>What is left in the air where a bird has just been.</summary>
+        public void Feathers(Vector3 at, int way)
+        {
+            for (int i = 0; i < 22; i++)
+                feathers.Emit(new ParticleSystem.EmitParams
+                {
+                    position = at + Random.insideUnitSphere * 0.3f + Vector3.back * 0.6f, velocity = new Vector3(way * Random.Range(0.5f, 5f), Random.Range(-0.5f, 4f), Random.Range(-2.5f, 0.3f)),
+                    startSize = Random.Range(0.6f, 1.4f), startLifetime = Random.Range(1.4f, 3f),
+                    rotation3D = new Vector3(Random.Range(0, 360f), Random.Range(0, 360f), Random.Range(0, 360f))
+                }, 1);
+            Puff(at + Vector3.back * 0.8f, new Vector3(way, 0.6f, -0.4f), Color.white, 0.5f, 1.3f, 0.5f);
         }
 
         void OnDestroy() { foreach (var m in meshes) Destroy(m); }

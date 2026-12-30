@@ -12,6 +12,8 @@ namespace Radian
     {
         readonly Dictionary<(string, Color32), Material> cache = new Dictionary<(string, Color32), Material>();
         Color emission = Color.black;
+        /// <summary>How iced over everything in this group is, 0 to 1. Set it before the first use.</summary>
+        public float Frost;
 
         public Material Get(string slot, Color? tint = null)
         {
@@ -21,6 +23,11 @@ namespace Radian
             if (!source) { Debug.LogError("No material for model slot " + slot); source = Resources.Load<Material>("Materials/Slots/Steel"); }
             m = new Material(source) { name = slot };
             if (tint.HasValue) m.SetColor("_BaseColor", tint.Value);
+            if (Frost > 0 && slot != "Glow" && slot != "Ice")
+            {
+                m.SetColor("_BaseColor", Color.Lerp(m.GetColor("_BaseColor"), new Color(0.80f, 0.90f, 0.97f), Frost));
+                m.SetFloat("_Smoothness", Mathf.Lerp(m.GetFloat("_Smoothness"), 1, Frost));
+            }
             if (Glows(slot)) m.SetColor("_EmissionColor", emission);
             else if (slot == "Glow" && lamps != 1) m.SetColor("_EmissionColor", LampColor * lamps);
             return cache[key] = m;
@@ -90,7 +97,7 @@ namespace Radian
         static readonly Dictionary<(string, int), BayModel> bays = new Dictionary<(string, int), BayModel>();
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        static void ResetStatics() { models.Clear(); bays.Clear(); resized.Clear(); shapes.Clear(); }
+        static void ResetStatics() { models.Clear(); bays.Clear(); resized.Clear(); shapes.Clear(); rows.Clear(); }
 
         /// <param name="palette">[frame, accent, deck] tints, or null for each material's own colour.</param>
         /// <param name="width">Resize a bay to this width; 0 keeps the modelled size.</param>
@@ -100,6 +107,32 @@ namespace Radian
             if (width > 0) { var b = Bay(path, width); return Spawn(name, parent, b.Whole, b.WholeSlots, set, palette); }
             var model = Load(path);
             return Spawn(name, parent, model.Whole, model.WholeSlots, set, palette);
+        }
+
+        static readonly Dictionary<(string, int), Mesh> rows = new Dictionary<(string, int), Mesh>();
+        /// <summary>Copies of a model side by side along X, centred, drawn as one object.</summary>
+        public static GameObject Row(string path, Transform parent, MaterialSet set, int count, float step)
+        {
+            var go = Create(path, parent, set);
+            var filter = go.GetComponent<MeshFilter>();
+            if (!rows.TryGetValue((path, count), out var row) || !row)
+            {
+                var one = filter.sharedMesh;
+                var slots = new CombineInstance[one.subMeshCount];
+                for (int s = 0; s < slots.Length; s++)
+                {
+                    var copies = new CombineInstance[count];
+                    for (int i = 0; i < count; i++) copies[i] = new CombineInstance { mesh = one, subMeshIndex = s, transform = Matrix4x4.Translate(new Vector3((i - (count - 1) / 2f) * step, 0, 0)) };
+                    slots[s].mesh = new Mesh { indexFormat = IndexFormat.UInt32 };
+                    slots[s].mesh.CombineMeshes(copies, true, true);
+                }
+                row = new Mesh { name = one.name + " x" + count, indexFormat = IndexFormat.UInt32 };
+                row.CombineMeshes(slots, false, false);
+                foreach (var s in slots) Object.Destroy(s.mesh);
+                rows[(path, count)] = row;
+            }
+            filter.sharedMesh = row;
+            return go;
         }
 
         public static GameObject Spawn(string name, Transform parent, Mesh mesh, string[] slots, MaterialSet set, Color[] palette)

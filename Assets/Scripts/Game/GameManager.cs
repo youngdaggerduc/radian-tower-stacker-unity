@@ -1,6 +1,7 @@
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Controls;
 
 namespace Radian
 {
@@ -10,7 +11,13 @@ namespace Radian
     public sealed class GameManager : MonoBehaviour
     {
         const float Step = 1f / GameRules.TickRate;
-        const float IdleReset = 90f;
+        /// <summary>Seconds without a press before the game goes back to the title for the next visitor.</summary>
+        public static float IdleReset = 20f;
+        /// <summary>Runs shorter than this go straight to the results: a quick failure deserves a quick retry.</summary>
+        const int ReplayFloors = 6;
+        const float ReplayTime = 3.1f;
+        /// <summary>Presses right after a run are usually meant for a drop, so the results screen ignores them.</summary>
+        const float ResultsLock = 1f;
 
         public Phase Phase { get; private set; }
         public TowerSim Sim { get; private set; }
@@ -24,12 +31,18 @@ namespace Radian
         Effects fx;
         Weather weather;
         Sfx sfx;
+        Music music;
+        Crew crew;
+        SkyLife sky;
         GameUi ui;
         BotPlayer attractBot;
         GameMode mode = GameMode.Standard;
-        float accumulator, collapseTimer, idle, windTimer;
+        Vector3 earthGravity;
+        float accumulator, collapseTimer, idle, windTimer, resultsAge, sinceFall, filmAge = -1, fallSide = 1;
         int bestBefore;
         Vector3 lastPos;
+        float filmFrom;
+        Vector3 filmFocus;
         float lastTilt, slowMotion, freeze, danger, creakIn, boltIn;
         /// <summary>Normal game speed; the automated check raises it to finish sooner.</summary>
         public float BaseSpeed = 1;
@@ -41,29 +54,50 @@ namespace Radian
         void Awake()
         {
             QualitySettings.vSyncCount = 1;
+            Booth.FillScreen();
             cam = Camera.main;
             rig = cam.gameObject.AddComponent<CameraRig>();
             var quality = cam.gameObject.AddComponent<QualityGovernor>();
             foreach (PieceType t in System.Enum.GetValues(typeof(PieceType))) ModelLibrary.Preload(new[] { "Bays/" + t });
             foreach (PowerupType t in System.Enum.GetValues(typeof(PowerupType))) ModelLibrary.Preload(new[] { "Props/Pickup_" + t });
             ModelLibrary.Preload(CollapseDirector.DebrisModels);
+            ModelLibrary.Preload(Crew.Models);
+            ModelLibrary.Preload(SkyLife.Models);
+            ModelLibrary.Preload(Seascape.Models);
+            ModelLibrary.Preload(new[] { "Levels/IceFringe" });
+            earthGravity = Physics.gravity;
             world = Child<WorldBuilder>("World"); world.Build();
             view = Child<TowerView>("Tower"); view.Init(); view.Rubble.Impact = OnRubble;
             fx = Child<Effects>("Effects"); fx.Init();
             sfx = Child<Sfx>("Sound"); sfx.Init();
+            music = Child<Music>("Music"); music.Init();
+            crew = Child<Crew>("Crew"); crew.Init();
+            sky = Child<SkyLife>("Sky life"); sky.Init();
+            sky.Aim = side => view.SideSpot(side);
+            sky.Bonked = (at, way) =>
+            {
+                fx.Feathers(at, way);
+                view.Rattle();
+                if (Phase != Phase.Playing) return;
+                sfx.Bonk();
+                ui.Popup("BONK!", at + new Vector3(way * 1.5f, 1.6f, 0), Color.white, 40, cam);
+            };
             weather = Child<Weather>("Weather"); weather.Init(fx);
             weather.Struck = delay => { if (Phase != Phase.Title) StartCoroutine(Thunder(delay)); };
             ui = Child<GameUi>("UI");
             ui.ModeChanged += m => mode = m;
             ui.Init(view.PreviewTexture, mode);
-            ui.PlayPressed += StartRun;
-            ui.RestartPressed += StartRun;
+            ui.PlayPressed += () => Change(StartRun);
+            ui.RestartPressed += () => Change(StartRun);
             ui.ResumePressed += () => SetPaused(false);
             ui.PausePressed += () => SetPaused(true);
-            ui.QuitPressed += ShowTitle;
+            ui.NextPlayerPressed += () => Change(NextPlayer);
             ui.ClickSound += sfx.Click;
+            ui.Counted += sfx.Tick;
+            ui.Stamped += () => { sfx.Stamp(); rig.Shake(0.8f); };
             ui.MutePressed += ToggleMute;
-            ui.NameSubmitted += name => ui.ScoreSaved(Leaderboard.Add(name, Sim.Score, Sim.Floors, Sim.Mode), name);
+            ui.QuitPressed += () => Booth.Quit(0);
+            ui.InitialsEntered += name => ui.ScoreSaved(Leaderboard.Add(name, Sim.Score, Sim.Floors, Sim.Mode));
             ui.SetMuted(sfx.Muted);
             quality.Chosen += name => ui.Banner("GRAPHICS", name, Brand.Cyan);
             ShowTitle();
@@ -84,6 +118,9 @@ namespace Radian
             rig.Shake(0.25f);
         }
 
+        /// <summary>Goes to another scene behind a sweep of hazard stripes.</summary>
+        void Change(System.Action to) { if (ui.Changing) return; sfx.Swish(); ui.ChangeScene(to); }
+
         void ToggleMute() { sfx.Muted = !sfx.Muted; ui.SetMuted(sfx.Muted); }
 
         // ---- Flow -------------------------------------------------------------------------------------
@@ -93,15 +130,32 @@ namespace Radian
             Sim = new TowerSim(m, System.Environment.TickCount ^ Random.Range(0, int.MaxValue));
             fx.Clear();
             ui.ResetRun();
+            EndFilm();
             view.Bind(Sim);
+            crew.Begin(Sim.TowerHeight);
+            sky.Begin(Sim.TowerHeight);
             weather.Begin();
-            accumulator = collapseTimer = idle = slowMotion = freeze = danger = 0;
+            accumulator = collapseTimer = slowMotion = freeze = danger = sinceFall = 0;
             rig.Snap(Sim.TowerHeight);
             HandleEvents();
             lastPos = new Vector3(Sim.ActiveX, Sim.ActiveY, 0);
         }
 
-        public void ShowTitle()
+        /// <summary>Back to the title with nothing left over from the last visitor.</summary>
+        public void NextPlayer()
+        {
+            ui.FinishInitials();
+            ResetChoices();
+            ShowTitle();
+        }
+
+        void ResetChoices()
+        {
+            ui.SelectMode(GameMode.Standard);
+            if (Booth.On && sfx.Muted) ToggleMute();
+        }
+
+        void ShowTitle()
         {
             attractBot = new BotPlayer(3.5f, Random.Range(0, 99999));
             Phase = Phase.Title;
@@ -112,16 +166,19 @@ namespace Radian
         public void StartRun() => StartRun(mode);
         public void StartRun(GameMode m)
         {
+            ui.FinishInitials();
+            idle = 0;
             mode = m;
             bestBefore = Leaderboard.Best;
             Phase = Phase.Playing;
             NewSim(m);
+            rig.SwoopToSite();
             ui.Show(Phase);
         }
 
         public void SetPaused(bool paused)
         {
-            if (Phase != Phase.Playing && Phase != Phase.Paused) return;
+            if (Phase != Phase.Playing && Phase != Phase.Paused || Sim.GameOver) return;
             Phase = paused ? Phase.Paused : Phase.Playing;
             ui.Show(Phase);
         }
@@ -132,7 +189,9 @@ namespace Radian
 
         void Update()
         {
+            Booth.Tick();
             ReadInput();
+            TickIdle();
             // Slow motion as the tower lets go, easing back to full speed, and a split-second freeze on a perfect drop.
             if (Phase != Phase.Paused)
             {
@@ -141,7 +200,7 @@ namespace Radian
             }
             Time.timeScale = Phase == Phase.Paused ? 0 : freeze > 0 ? 0.03f : BaseSpeed * Mathf.Lerp(1, 0.22f, Mathf.Clamp01(slowMotion * 1.6f));
             float dt = Mathf.Min(Time.deltaTime, 0.05f * Mathf.Max(1, Time.timeScale));
-            if (Phase == Phase.Paused) { sfx.Ambience(0, 0); rig.Tick(Sim.TowerHeight, false, 0, 0, 0, 0); return; }
+            if (Phase == Phase.Paused) { sfx.Ambience(0, 0); sfx.Rotor(0, 0); music.Tick(true, Time.unscaledDeltaTime); rig.Tick(Sim.TowerHeight, false, 0, 0, 0, 0, 0); return; }
 
             Sim.SwingLimit = Phase == Phase.Title ? 12 : rig.HalfWidth;
             accumulator += dt;
@@ -159,29 +218,101 @@ namespace Radian
             var now = new Vector3(Sim.ActiveX, Sim.ActiveY, 0);
             if ((now - lastPos).sqrMagnitude > 16) lastPos = now;   // new piece: don't sweep across the screen
             float gust = Sim.WindOffset / 3.4f;
-            view.Wind = gust + 0.08f * Mathf.Sin(Time.time * 0.7f) + weather.Overcast * 0.12f;
+            view.Wind = gust + 0.08f * Mathf.Sin(Time.time * 0.7f) * (1 - world.Space) + weather.Overcast * 0.12f;
             view.Danger = danger;
             view.Render(Vector3.Lerp(lastPos, now, a), Mathf.Lerp(lastTilt, Sim.ActiveTilt, a), dt);
-            rig.Tick(Sim.TowerHeight, Sim.GameOver, view.Rubble.FocusY(Sim.TowerHeight - 10), Phase == Phase.Title ? -9.5f : 0, danger, dt);
+            rig.Tick(Sim.TowerHeight, Sim.GameOver, view.Rubble.FocusY(Sim.TowerHeight - 10), Phase == Phase.Title && cam.aspect > 1 ? -9.5f : 0, danger, Phase == Phase.Title || Phase == Phase.Over ? 1 : 0, dt);
+            view.Rubble.Replay.Capture(dt);
             Trouble(dt);
-            float air = WorldBuilder.PreviewHeight ?? Sim.TowerHeight;
-            weather.Tick(Sim.Floors, air, cam.transform.position.y - 4.8f, Sim.WindOffset, new Vector3(Sim.TargetX, Sim.TowerHeight, 0), Sim.Pieces[Sim.Pieces.Count - 1].Width, dt);
-            sfx.Ambience(Phase == Phase.Title ? 0 : weather.Rain, Phase == Phase.Title ? 0 : Mathf.Clamp01(Mathf.Abs(gust) * 0.8f + weather.Overcast * 0.25f + Sim.TowerHeight / 700));
-            world.Tick(Sim.TowerHeight, weather, Time.time, dt);
+            Company(dt);
+            // Rubble and sparks fall as slowly as the load does.
+            Physics.gravity = earthGravity * Mathf.Lerp(1, GameRules.LevelOf(Level.Space).Gravity, world.Space);
+            weather.Tick(Sim.Level, cam.transform.position.y - 4.8f, Sim.WindOffset, new Vector3(Sim.TargetX, Sim.TowerHeight, 0), Sim.Pieces[Sim.Pieces.Count - 1].Width, dt);
+            sfx.Ambience(Phase == Phase.Title ? 0 : weather.Rain, Phase == Phase.Title ? 0 : Mathf.Clamp01(Mathf.Abs(gust) * 0.8f + weather.Overcast * 0.25f + Sim.TowerHeight / 500) * (1 - world.Space));
+            world.Tick(Sim.TowerHeight, Sim.Climb, weather, Time.time, dt);
             fx.Tick(dt);
             if (Sim.WindActive && (windTimer -= dt) <= 0) { windTimer = 0.03f; fx.WindStreak(Sim.ActiveY + 1, Sim.WindDirection); }
 
-            if (Phase == Phase.Playing) ui.Tick(Sim, bestBefore, cam, dt); else ui.TickOverlays(dt);
+            if (Phase == Phase.Playing && filmAge < 0) ui.Tick(Sim, bestBefore, cam, danger, dt); else ui.TickOverlays(dt);
 
-            if (Sim.GameOver && Phase != Phase.Over && (collapseTimer += dt) > 2.7f)
+            if (Sim.GameOver && Phase != Phase.Over) Ending(dt);
+        }
+
+        /// <summary>The fall, a slow-motion look at it from close by, then the results.</summary>
+        void Ending(float dt)
+        {
+            sinceFall += Time.unscaledDeltaTime;
+            collapseTimer += dt;
+            if (Phase == Phase.Title) { if (collapseTimer > 2.7f) ShowTitle(); return; }
+            var replay = view.Rubble.Replay;
+            if (filmAge < 0)
             {
-                if (Phase == Phase.Title) ShowTitle();
-                else { Phase = Phase.Over; ui.ShowGameOver(Sim, bestBefore); }
+                // Tall towers take longer to get going.
+                if (collapseTimer < Mathf.Clamp(1.8f + Sim.Floors * 0.025f, 2, 2.7f)) return;
+                if (!replay.Recording || replay.Duration < 1) { ShowResults(); return; }
+                filmAge = 0;
+                filmFrom = Mathf.Max(0, replay.Duration - 2);
+                filmFocus = replay.Focus(filmFrom);
+                fx.Clear();
+                replay.Play(filmFrom);
+                sfx.Speed = 0.55f;
+                sfx.Swish();
+                ui.ShowFilm(true);
             }
+            else filmAge += Time.unscaledDeltaTime;
+            float along = filmAge / ReplayTime;
+            if (along >= 1) { ShowResults(); return; }
+            // Quick in, slowest while it breaks up, quick out.
+            float at = Mathf.Lerp(filmFrom, replay.Duration, along + 0.09f * Mathf.Sin(along * Mathf.PI * 2));
+            replay.Seek(at, OnRubble);
+            filmFocus = Vector3.Lerp(filmFocus, replay.Focus(at), 1 - Mathf.Exp(-5 * Time.unscaledDeltaTime));
+            float far = Mathf.Sqrt(rig.AspectScale);
+            var target = new Vector3(filmFocus.x, Mathf.Max(3, filmFocus.y), 0);
+            rig.Shoot(new Vector3(target.x - fallSide * Mathf.Lerp(11, 3, along) * far, Mathf.Max(1.6f, target.y - Mathf.Lerp(8, 3, along)), -Mathf.Lerp(26, 20, along) * far), target, filmAge == 0);
+            ui.TickFilm();
+        }
 
-            // A kiosk left on the results screen goes back to the title for the next visitor.
-            idle += Time.unscaledDeltaTime;
-            if (Phase == Phase.Over && idle > IdleReset) ShowTitle();
+        void EndFilm()
+        {
+            view.Rubble.Replay.Stop();
+            rig.Film = null;
+            sfx.Speed = 1;
+            filmAge = -1;
+        }
+
+        void ShowResults()
+        {
+            bool filmed = filmAge >= 0;
+            EndFilm();
+            if (filmed) rig.Glide(1.1f);
+            Phase = Phase.Over;
+            idle = resultsAge = 0;
+            ui.ShowGameOver(Sim, bestBefore);
+        }
+
+        /// <summary>Music, crew and everything in the sky.</summary>
+        void Company(float dt)
+        {
+            if (Phase == Phase.Playing) { if (!Sim.GameOver) music.Run(Sim.Floors, Sim.Combo, danger); }
+            else music.Calm(Phase == Phase.Title);
+            music.Tick(false, Time.unscaledDeltaTime);
+            crew.Tick(Sim.TowerHeight, Sim.TargetX, danger, Sim.GameOver, dt);
+            sky.Tick(Sim.Level, Sim.TowerHeight, cam.transform.position.y - 4.8f, Sim.TargetX, rig.HalfWidth, Sim.GameOver, dt);
+            sfx.Rotor(Phase == Phase.Title ? sky.HeliNear * 0.35f : sky.HeliNear, sky.HeliSide);
+        }
+
+        /// <summary>Whatever screen a visitor walks away from, the next one finds the title.</summary>
+        void TickIdle()
+        {
+            idle += Mathf.Min(Time.unscaledDeltaTime, 0.25f);
+            resultsAge += Time.unscaledDeltaTime;
+            if (AutoPilot != null && Phase == Phase.Playing || Sim.GameOver && Phase != Phase.Over) idle = 0;
+            float left = (Phase == Phase.Over && ui.Saved ? IdleReset * 0.6f : IdleReset) - idle;
+            if (Phase == Phase.Over) { ui.TickGameOver(left, resultsAge > ResultsLock, resultsAge); ui.StillThere(0); }
+            else ui.StillThere(Phase != Phase.Title && left < IdleReset * 0.4f ? Mathf.CeilToInt(left) : 0);
+            if (left > 0) return;
+            idle = 0;
+            if (Phase == Phase.Title) { ui.CloseOverlays(); ResetChoices(); } else Change(NextPlayer);
         }
 
         /// <summary>The tower complains before it falls: steel creaks, bolts pop, grit falls, lamps falter.</summary>
@@ -203,17 +334,18 @@ namespace Radian
             bool click = pointer != null && pointer.press.wasPressedThisFrame;
             bool padA = pad != null && pad.buttonSouth.wasPressedThisFrame;
             bool key = kb != null && (kb.spaceKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame);
-            if (click || padA || (kb != null && kb.anyKey.wasPressedThisFrame)) idle = 0;
+            var stick = pad == null ? Vector2Int.zero : Step2(pad.dpad) + Step2(pad.leftStick);
+            if (click || padA || stick != Vector2Int.zero || (kb != null && kb.anyKey.wasPressedThisFrame)) idle = 0;
 
-            if (kb != null && kb.f11Key.wasPressedThisFrame) ToggleFullscreen();
-            if (ui.TypingName) return;
+            if (!Booth.On && kb != null && kb.f11Key.wasPressedThisFrame) ToggleFullscreen();
+            if (ui.Changing) return;
+            if (Phase == Phase.Over && !ui.OverlayOpen) { ReadResults(kb, key || padA, stick); return; }
             if (kb != null && kb.mKey.wasPressedThisFrame) ToggleMute();
             if ((kb != null && kb.escapeKey.wasPressedThisFrame) || (pad != null && pad.startButton.wasPressedThisFrame))
             {
                 if (ui.OverlayOpen) ui.CloseOverlays();
                 else if (Phase == Phase.Playing) SetPaused(true);
                 else if (Phase == Phase.Paused) SetPaused(false);
-                else if (Phase == Phase.Over) ShowTitle();
                 return;
             }
             if (ui.OverlayOpen) return;
@@ -221,12 +353,41 @@ namespace Radian
             switch (Phase)
             {
                 case Phase.Playing:
-                    bool overUi = click && EventSystem.current && EventSystem.current.IsPointerOverGameObject();
-                    if (key || padA || (click && !overUi)) Sim.Drop();
+                    if (Sim.GameOver) { if (filmAge > 0.35f && (key || padA || click)) ShowResults(); break; }
+                    if (key || padA || (click && !OverUi(pointer.position.ReadValue()))) Sim.Drop();
                     break;
-                case Phase.Title: if (key || padA) { sfx.Click(); StartRun(); } break;
-                case Phase.Over: if (key || padA) { sfx.Click(); StartRun(); } break;
+                case Phase.Title: if (key || padA) { sfx.Click(); Change(StartRun); } break;
             }
+        }
+
+        /// <summary>Initials from a keyboard or gamepad, then one press for the next player.</summary>
+        void ReadResults(Keyboard kb, bool accept, Vector2Int stick)
+        {
+            if (resultsAge < ResultsLock) return;
+            if (kb != null && kb.escapeKey.wasPressedThisFrame) { Change(NextPlayer); return; }
+            if (!ui.EnteringInitials) { if (accept) { sfx.Click(); Change(NextPlayer); } return; }
+            if (kb != null)
+            {
+                for (var k = Key.A; k <= Key.Z; k++)
+                    if (kb[k].wasPressedThisFrame && kb[k].displayName is { Length: 1 } name) ui.TypeInitial(char.ToUpperInvariant(name[0]));
+                if (kb.backspaceKey.wasPressedThisFrame) ui.TypeInitial(GameUi.Erase);
+                stick += new Vector2Int(Pressed(kb.rightArrowKey) - Pressed(kb.leftArrowKey), Pressed(kb.upArrowKey) - Pressed(kb.downArrowKey));
+            }
+            if (stick != Vector2Int.zero) ui.MoveLetter(stick);
+            if (accept) ui.AcceptLetter();
+        }
+
+        static int Pressed(ButtonControl b) => b.wasPressedThisFrame ? 1 : 0;
+        static Vector2Int Step2(DpadControl d) => new Vector2Int(Pressed(d.right) - Pressed(d.left), Pressed(d.up) - Pressed(d.down));
+        static Vector2Int Step2(StickControl d) => new Vector2Int(Pressed(d.right) - Pressed(d.left), Pressed(d.up) - Pressed(d.down));
+
+        readonly System.Collections.Generic.List<RaycastResult> under = new System.Collections.Generic.List<RaycastResult>();
+        /// <summary>Asks at the moment of the press: the event system only learns where a finger is a frame later.</summary>
+        bool OverUi(Vector2 at)
+        {
+            if (!EventSystem.current) return false;
+            EventSystem.current.RaycastAll(new PointerEventData(EventSystem.current) { position = at }, under);
+            return under.Count > 0;
         }
 
         static void ToggleFullscreen()
@@ -249,17 +410,29 @@ namespace Radian
                 {
                     case SimEventType.PieceSpawned: view.OnSpawn(); break;
                     case SimEventType.Dropped: if (live) sfx.Release(); break;
+                    case SimEventType.Slid:
+                        fx.Skid(at, Sim.ActiveWidth, e.Value);
+                        if (live) sfx.Skid();
+                        break;
+                    case SimEventType.LevelUp:
+                        if ((Level)e.Value == Level.Ice) view.Freeze();
+                        if (live) OnAnnouncement(e, at);
+                        break;
                     case SimEventType.Landed: OnLanded(e, at, live); break;
                     case SimEventType.Missed:
                         view.OnMissed(e.Value);
                         if (live) ui.Popup("MISSED!", at + Vector3.up * 3, Brand.Danger, 70, cam);
                         break;
                     case SimEventType.GameOver:
-                        view.Collapse(e.Value);
+                        // Only the title's own tower and very short runs go unrecorded.
+                        view.Collapse(e.Value, live && Sim.Floors >= ReplayFloors);
+                        fallSide = e.Value < 0 ? -1 : 1;
+                        sky.Startle();
+                        if (live) music.Cut();
                         fx.Impact(new Vector3(Sim.TargetX, Sim.TowerHeight - 3, 0), 6, 1.4f, Stuff.Metal | Stuff.Wood);
                         rig.Shake(live ? 1.8f : 0.6f);
                         freeze = 0;
-                        slowMotion = live ? 1.5f : 0.9f;
+                        slowMotion = live ? 0.6f : 0.9f;
                         if (live) sfx.Collapse();
                         break;
                     case SimEventType.PowerupCollected:
@@ -312,6 +485,7 @@ namespace Radian
                 rig.Punch(0.5f + run * 0.04f);
                 if (live) freeze = 0.045f + run * 0.004f;
             }
+            if (perfect) crew.Cheer(0.9f + Mathf.Min(1.6f, Sim.Combo * 0.2f)); else if (sloppy) crew.Wince();
             if (sloppy) view.Rubble.Shed(at + new Vector3(Mathf.Sign(at.x - Sim.TargetX) * piece.Width / 2, 0, 0), 4, Vector3.zero, 0.5f);
             rig.Shake((perfect ? 0.12f : sloppy ? 0.45f : 0.2f) + weight * 0.16f + Mathf.Min(0.2f, Sim.Combo * 0.02f));
             if (!live) return;
@@ -329,13 +503,16 @@ namespace Radian
             {
                 case SimEventType.ScaffoldSave:
                     ui.Banner("SCAFFOLD SAVE!", "The crew caught it. That only happens once.", Brand.Green); sfx.Saved(); break;
-                case SimEventType.TierUp:
-                    ui.Banner(GameRules.TierName(e.Value), "Floor " + Sim.Floors + "  ·  the wind is picking up", Brand.Hazard); ui.Flash(0.5f); sfx.Fanfare(); break;
+                case SimEventType.LevelUp:
+                    var level = GameRules.LevelOf((Level)e.Value);
+                    crew.Cheer(1.5f);
+                    ui.LevelBanner(level.Name, level.Notice, GameUi.LevelColor(level.Level)); ui.Flash(0.5f); sfx.Fanfare(); break;
                 case SimEventType.Checkpoint:
                     ui.Banner("CHECKPOINT", "Extra-wide platform incoming", Brand.Green); break;
                 case SimEventType.Milestone:
                     ui.Banner(e.Value.ToString("N0") + " POINTS", "", Brand.Cyan); sfx.Fanfare(); break;
                 case SimEventType.Prize:
+                    crew.Cheer(4);
                     ui.Banner("PRIZE TARGET!", "Show your result to the Radian team", Brand.Hazard); ui.Flash(0.6f); sfx.Fanfare(); break;
                 case SimEventType.WindWarning: sfx.Wind(); break;
                 case SimEventType.ChaosWarning: sfx.Alarm(); break;
@@ -347,7 +524,7 @@ namespace Radian
                     ui.Popup("DODGED  +" + e.Value, new Vector3(Mathf.Sign(e.X) * rig.HalfWidth * 0.7f, e.Y, 0), Brand.Cyan, 44, cam); break;
                 case SimEventType.BiasWarning:
                     ui.Popup(e.Value > 0 ? "« STACK LEFT" : "STACK RIGHT »", top + new Vector3(-e.Value * 7, 1, 0), Brand.Danger, 48, cam); break;
-                case SimEventType.Recovered: ui.Popup("SAVED IT!", top + Vector3.up * 4, Brand.Green, 66, cam); break;
+                case SimEventType.Recovered: crew.Cheer(1.5f); ui.Popup("SAVED IT!", top + Vector3.up * 4, Brand.Green, 66, cam); break;
             }
         }
     }

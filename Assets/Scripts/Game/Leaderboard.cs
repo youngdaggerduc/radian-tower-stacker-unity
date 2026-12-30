@@ -15,7 +15,9 @@ namespace Radian
         [Serializable] sealed class Store { public List<ScoreEntry> entries = new List<ScoreEntry>(); }
         const int Capacity = 100;
         static Store store;
-        static string FilePath => Path.Combine(Application.persistentDataPath, "leaderboard.json");
+        /// <summary>Set by the automated check so its scores stay out of the real board.</summary>
+        public static string Folder;
+        static string FilePath => Path.Combine(Folder ?? Application.persistentDataPath, "leaderboard.json");
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetStatics() => store = null;
@@ -37,6 +39,9 @@ namespace Radian
 
         public static IEnumerable<ScoreEntry> Top(int n) => Data.entries.Take(n);
         public static int Best => Data.entries.Count > 0 ? Data.entries[0].score : 0;
+
+        /// <summary>Place on the board from 1, or 0 if the score didn't make it.</summary>
+        public static int Rank(string id) => Data.entries.FindIndex(e => e.id == id) + 1;
 
         public static string Add(string name, int score, int floors, ModeSpec mode)
         {
